@@ -1,0 +1,243 @@
+/* Route calculations shared by the map and its local verification. */
+(function (root) {
+  'use strict';
+  const EARTH = 111195.08;
+  const GRID_SIZE = 0.002;
+  const EPS = 1e-8;
+  const STEPS = 4;
+  const DISMOUNT = 8;
+
+  function meters(a, b) {
+    const latitude = (a[0] + b[0]) * Math.PI / 360;
+    return EARTH * Math.hypot(b[0] - a[0], (b[1] - a[1]) * Math.cos(latitude));
+  }
+
+  function interpolate(a, b, part) {
+    return [a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part];
+  }
+
+  class MinHeap {
+    constructor() {
+      this.items = [];
+    }
+    push(item) {
+      const items = this.items;
+      let index = items.length;
+      items.push(item);
+      while (index > 0) {
+        const parent = (index - 1) >> 1;
+        if (items[parent][0] <= item[0]) break;
+        items[index] = items[parent];
+        index = parent;
+      }
+      items[index] = item;
+    }
+    pop() {
+      const items = this.items;
+      const first = items[0];
+      const last = items.pop();
+      let index = 0;
+      if (items.length) {
+        while (index * 2 + 1 < items.length) {
+          let child = index * 2 + 1;
+          if (child + 1 < items.length && items[child + 1][0] < items[child][0]) child++;
+          if (items[child][0] >= last[0]) break;
+          items[index] = items[child];
+          index = child;
+        }
+        items[index] = last;
+      }
+      return first;
+    }
+  }
+
+  function makeNetwork(nodes, edges, { avoidStairs = false } = {}) {
+    const excludedFlags = avoidStairs ? STEPS : 0;
+    const adjacency = nodes.map(() => []);
+    const grid = new Map();
+    const cell = value => Math.floor(value / GRID_SIZE);
+    for (let index = 0; index < edges.length; index++) {
+      const [u, v, length, flags] = edges[index];
+      if (!(flags & excludedFlags)) {
+        if (flags & 1) adjacency[u].push([v, length, flags]);
+        if (flags & 2) adjacency[v].push([u, length, flags]);
+      }
+      // Keep excluded edges in the index so a point on a stair cannot jump to a nearby road.
+      const a = nodes[u], b = nodes[v];
+      for (let row = cell(Math.min(a[0], b[0])); row <= cell(Math.max(a[0], b[0])); row++) {
+        for (let col = cell(Math.min(a[1], b[1])); col <= cell(Math.max(a[1], b[1])); col++) {
+          const key = row + '/' + col;
+          if (!grid.has(key)) grid.set(key, []);
+          grid.get(key).push(index);
+        }
+      }
+    }
+    return { nodes, edges, adjacency, grid, excludedFlags };
+  }
+
+  function snap(network, point, maxDistance) {
+    const [lat, lon] = point;
+    const xScale = EARTH * Math.cos(lat * Math.PI / 180);
+    const cell = value => Math.floor(value / GRID_SIZE);
+    const seen = new Set();
+    let best = null;
+    for (let row = cell(lat - maxDistance / EARTH); row <= cell(lat + maxDistance / EARTH); row++) {
+      for (let col = cell(lon - maxDistance / xScale); col <= cell(lon + maxDistance / xScale); col++) {
+        for (const index of network.grid.get(row + '/' + col) || []) {
+          if (seen.has(index)) continue;
+          seen.add(index);
+          const [u, v, , flags] = network.edges[index];
+          const a = network.nodes[u], b = network.nodes[v];
+          const x = (b[1] - a[1]) * xScale, y = (b[0] - a[0]) * EARTH;
+          const projected = ((lon - a[1]) * xScale * x + (lat - a[0]) * EARTH * y) / (x * x + y * y);
+          const part = Math.max(0, Math.min(1, projected));
+          const coordinate = interpolate(a, b, part);
+          const distance = meters(point, coordinate);
+          let closer = !best || distance < best.distance;
+          if (best && network.excludedFlags && Math.abs(distance - best.distance) < EPS) {
+            // Prefer a usable road when it meets the stair at the same point.
+            const blocked = flags & network.excludedFlags;
+            const bestBlocked = network.edges[best.index][3] & network.excludedFlags;
+            if (blocked !== bestBlocked) closer = !blocked;
+          }
+          if (distance <= maxDistance && closer) {
+            best = { index, part, coordinate, point, distance };
+          }
+        }
+      }
+    }
+    return best && !(network.edges[best.index][3] & network.excludedFlags) ? best : null;
+  }
+
+  function speedOn(flags, speed, walkingSpeed) {
+    return flags & DISMOUNT ? walkingSpeed : speed;
+  }
+
+  function explore(network, start, speed, limit = Infinity, walkingSpeed = speed) {
+    const travel = new Float64Array(network.nodes.length).fill(Infinity);
+    const distance = new Float64Array(network.nodes.length);
+    const previous = new Int32Array(network.nodes.length).fill(-1);
+    const queue = new MinHeap();
+    const [a, b, length, flags] = network.edges[start.index];
+    const connector = start.distance / walkingSpeed;
+    const initialSpeed = speedOn(flags, speed, walkingSpeed);
+    const seed = (node, gap) => {
+      const seconds = connector + gap / initialSpeed;
+      if (seconds <= limit && seconds < travel[node]) {
+        travel[node] = seconds;
+        distance[node] = start.distance + gap;
+        queue.push([seconds, node]);
+      }
+    };
+    if ((flags & 2) || start.part < EPS) seed(a, start.part * length);
+    if ((flags & 1) || start.part > 1 - EPS) seed(b, (1 - start.part) * length);
+
+    while (queue.items.length) {
+      const [seconds, at] = queue.pop();
+      if (seconds > travel[at]) continue;
+      if (seconds > limit) break;
+      for (const [next, gap, edgeFlags] of network.adjacency[at]) {
+        const candidate = seconds + gap / speedOn(edgeFlags, speed, walkingSpeed);
+        if (candidate <= limit && candidate < travel[next]) {
+          travel[next] = candidate;
+          distance[next] = distance[at] + gap;
+          previous[next] = at;
+          queue.push([candidate, next]);
+        }
+      }
+    }
+    return { travel, distance, previous, speed, walkingSpeed, start };
+  }
+
+  function reachable(network, search, limit) {
+    const { travel, speed, walkingSpeed, start } = search;
+    const range = [];
+    for (let i = 0; i < network.edges.length; i++) {
+      const [u, v, length, flags] = network.edges[i];
+      if (flags & network.excludedFlags) continue;
+      const cost = length / speedOn(flags, speed, walkingSpeed);
+      const spans = [];
+      if ((flags & 1) && travel[u] < limit) {
+        spans.push([0, Math.min(1, (limit - travel[u]) / cost)]);
+      }
+      if ((flags & 2) && travel[v] < limit) {
+        spans.push([Math.max(0, 1 - (limit - travel[v]) / cost), 1]);
+      }
+      if (i === start.index) {
+        const remaining = (limit - start.distance / walkingSpeed) / cost;
+        if (remaining > 0) spans.push([
+          Math.max(0, start.part - ((flags & 2) ? remaining : 0)),
+          Math.min(1, start.part + ((flags & 1) ? remaining : 0)),
+        ]);
+      }
+      if (!spans.length) continue;
+      spans.sort((a, b) => a[0] - b[0]);
+      const merged = [spans[0]];
+      for (let j = 1; j < spans.length; j++) {
+        const last = merged[merged.length - 1], next = spans[j];
+        if (next[0] <= last[1] + EPS) last[1] = Math.max(last[1], next[1]);
+        else merged.push(next);
+      }
+      for (const [from, to] of merged) {
+        if (to - from > EPS) range.push([interpolate(network.nodes[u], network.nodes[v], from),
+                                         interpolate(network.nodes[u], network.nodes[v], to)]);
+      }
+    }
+    return range;
+  }
+
+  function arrive(network, search, end) {
+    const [u, v, length, flags] = network.edges[end.index];
+    const { travel, distance, speed, walkingSpeed, start } = search;
+    const endSpeed = speedOn(flags, speed, walkingSpeed);
+    let seconds = Infinity;
+    let lengthTraveled = Infinity;
+    let terminal = -1;
+    const consider = (node, fraction) => {
+      const gap = fraction * length;
+      const candidate = travel[node] + gap / endSpeed;
+      if (candidate < seconds) {
+        seconds = candidate;
+        lengthTraveled = distance[node] + gap;
+        terminal = node;
+      }
+    };
+    if ((flags & 1) || end.part < EPS) {
+      consider(u, end.part);
+    }
+    if ((flags & 2) || end.part > 1 - EPS) {
+      consider(v, 1 - end.part);
+    }
+    if (start.index === end.index) {
+      const direction = end.part - start.part;
+      if (Math.abs(direction) < EPS || (direction > 0 && (flags & 1)) || (direction < 0 && (flags & 2))) {
+        const gap = Math.abs(direction) * length;
+        const direct = start.distance / walkingSpeed + gap / endSpeed;
+        if (direct < seconds) {
+          seconds = direct;
+          lengthTraveled = start.distance + gap;
+          terminal = -1;
+        }
+      }
+    }
+    return { seconds: seconds + end.distance / walkingSpeed, distance: lengthTraveled + end.distance, terminal };
+  }
+
+  function route(network, search, end) {
+    const arrival = arrive(network, search, end);
+    if (!Number.isFinite(arrival.seconds)) return null;
+    const path = [];
+    for (let n = arrival.terminal; n !== -1; n = search.previous[n]) {
+      path.push(network.nodes[n]);
+    }
+    path.reverse();
+    return {
+      seconds: arrival.seconds, distance: arrival.distance,
+      path: [search.start.point, search.start.coordinate, ...path, end.coordinate, end.point],
+    };
+  }
+
+  const api = { meters, makeNetwork, snap, explore, reachable, arrive, route };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.WalkRouting = api;
+})(globalThis);

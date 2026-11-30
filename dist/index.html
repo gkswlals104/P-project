@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>관악구 15분 생활권 v2</title>
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/leaflet.js"></script>
+  <script defer src="vendor/maplibre-gl.js"></script>
+  <script defer src="vendor/leaflet-maplibre-gl.js"></script>
+  <script defer src="map-data.js"></script>
+  <script defer src="routing.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="identity">
+      <span class="brand-mark" aria-hidden="true"><i></i></span>
+      <h1>관악구 <em>15분 생활권</em></h1>
+    </div>
+    <div class="header-controls">
+      <div class="switch-group transport-switch" role="group" aria-labelledby="transportHeading">
+        <span class="switch-heading" id="transportHeading">이동수단</span>
+        <div class="view-switch">
+          <button type="button" class="mode active" data-transport="foot" aria-pressed="true">도보</button>
+          <button type="button" class="mode" data-transport="bicycle" aria-pressed="false">자전거</button>
+        </div>
+      </div>
+      <div class="switch-group map-switch" role="group" aria-labelledby="mapModeHeading">
+        <span class="switch-heading" id="mapModeHeading">지도 기능</span>
+        <div class="view-switch">
+          <button type="button" class="mode active" id="reachMode" aria-pressed="true">생활권 탐색</button>
+          <button type="button" class="mode" id="routeMode" aria-pressed="false">두 지점 길찾기</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar" aria-label="검색과 결과">
+      <section class="controls">
+        <form id="reachForm" class="mode-form">
+          <label for="placeSearch">출발 위치</label>
+          <div class="input-line">
+            <input id="placeSearch" type="search" placeholder="시설명이나 주소 검색" autocomplete="off" aria-controls="placeOptions">
+            <button type="submit" class="go">검색</button>
+          </div>
+          <div id="placeOptions" class="suggestions" hidden></div>
+        </form>
+        <form id="routeForm" class="mode-form" hidden>
+          <div class="route-field">
+            <label for="originSearch">출발지</label>
+            <input id="originSearch" type="search" placeholder="검색하거나 지도에서 선택" autocomplete="off" aria-controls="originOptions">
+            <div id="originOptions" class="suggestions" hidden></div>
+          </div>
+          <div class="route-field">
+            <label for="destinationSearch">목적지</label>
+            <input id="destinationSearch" type="search" placeholder="검색하거나 지도에서 선택" autocomplete="off" aria-controls="destinationOptions">
+            <div id="destinationOptions" class="suggestions" hidden></div>
+          </div>
+          <button type="submit" class="go route-submit">경로 확인</button>
+        </form>
+        <p id="hint" class="hint">지도에서 원하는 지점을 클릭해도 출발점을 설정할 수 있어요.</p>
+        <div class="speed-setting">
+          <label for="speed" id="speedLabel">보행 속도</label>
+          <output id="speedValue" for="speed">1.4 m/s</output>
+          <input id="speed" type="range" min="0.8" max="1.8" step="0.1" value="1.4">
+        </div>
+        <label class="stairs-setting" for="avoidStairs">
+          <input type="checkbox" id="avoidStairs" aria-describedby="stairsNote">
+          계단 제외
+        </label>
+        <p class="routing-note" id="stairsNote">OpenStreetMap에 등록된 계단을 경로에서 제외해요.</p>
+        <p id="bikeNote" class="bike-note" hidden>기본 속도는 서울시 주행조사(2022) 기준입니다. 끌고 가는 구간과 도로까지의 연결에는 보행 속도를 적용하며, 경사·신호 대기는 별도로 계산하지 않습니다.</p>
+      </section>
+
+      <section id="reachPanel" class="results" aria-labelledby="resultsTitle">
+        <div class="result-title">
+          <h2 id="resultsTitle">도보 15분 내 생활시설</h2>
+          <output id="facilityCount" aria-live="polite">계산 중</output>
+        </div>
+        <div class="filters" id="filters" role="group" aria-label="시설 유형과 15분 내 도달 가능한 시설 수">
+          <button type="button" data-group="all" aria-pressed="true">전체</button>
+          <button type="button" data-group="shopping" aria-pressed="false">상업</button>
+          <button type="button" data-group="health" aria-pressed="false">의료</button>
+          <button type="button" data-group="education" aria-pressed="false">교육·보육</button>
+          <button type="button" data-group="culture" aria-pressed="false">문화·여가</button>
+          <button type="button" data-group="civic" aria-pressed="false">행정·복지</button>
+        </div>
+        <ul id="facilityList" class="facility-list"></ul>
+      </section>
+      <section id="routePanel" class="results" aria-labelledby="routeTitle" hidden>
+        <div class="result-title"><h2 id="routeTitle">도보 경로</h2></div>
+        <div id="routeResult" class="route-result" aria-live="polite"></div>
+      </section>
+      <p class="data-note">OpenStreetMap, P-실무 시설·출입구 조사와 심평원 의료시설 자료를 사용합니다. 출입구와 기준일은 시설 상세에서 확인할 수 있어요.</p>
+    </aside>
+
+    <section class="map-wrap" aria-label="관악구 생활권 지도">
+      <div id="map" aria-label="출발 지점을 선택할 수 있는 지도"></div>
+      <div class="map-origin"><span aria-hidden="true"></span><strong id="currentStart">신림역 4번 출구</strong></div>
+      <p id="mapStatus" class="map-status" role="status" hidden></p>
+      <p id="basemapStatus" class="map-status basemap-status" role="status" hidden>배경 지도를 불러올 수 없어 저장된 도로망을 표시합니다.</p>
+      <div class="map-legend" aria-label="보행시간 범례" id="mapLegend">
+        <div><i class="seg near"></i><span>5분 이내</span></div>
+        <div><i class="seg middle"></i><span>5–10분</span></div>
+        <div><i class="seg far"></i><span>10–15분</span></div>
+        <div><i class="boundary"></i><span>관악구 경계</span></div>
+      </div>
+      <button type="button" id="resetMap" class="reset-map">관악구 전체 보기</button>
+    </section>
+  </main>
+  <noscript>지도를 사용하려면 브라우저에서 JavaScript를 켜 주세요.</noscript>
+</body>
+</html>
