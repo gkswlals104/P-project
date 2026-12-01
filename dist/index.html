@@ -7,7 +7,7 @@
   <title>관악구 15분 생활권 v2</title>
   <link rel="stylesheet" href="vendor/leaflet.css">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=walk-line-bands">
+  <link rel="stylesheet" href="style.css?v=scenario-colors">
   <script defer src="vendor/leaflet.js"></script>
   <script defer src="vendor/maplibre-gl.js"></script>
   <script defer src="vendor/leaflet-maplibre-gl.js"></script>
@@ -16,7 +16,8 @@
   <script defer src="walk-volume-data.js"></script>
   <script defer src="candidate-evidence.js"></script>
   <script defer src="routing.js?v=population-2024"></script>
-  <script defer src="app.js?v=nearby-walk-end"></script>
+  <script defer src="grid-access.js"></script>
+  <script defer src="app.js?v=scenario-colors"></script>
 </head>
 <body>
   <header class="top">
@@ -37,6 +38,7 @@
         <div class="view-switch">
           <button type="button" class="mode active" id="reachMode" aria-pressed="true">생활권 탐색</button>
           <button type="button" class="mode" id="routeMode" aria-pressed="false">두 지점 길찾기</button>
+          <button type="button" class="mode" id="coverageMode" aria-pressed="false">사각지대</button>
           <button type="button" class="mode" id="scenarioMode" aria-pressed="false">개선안 비교</button>
         </div>
       </div>
@@ -93,6 +95,13 @@
             <button class="scenario-demo" type="button" id="scenarioClear" hidden>후보 지우기</button>
           </div>
         </form>
+        <div id="coverageForm" hidden>
+          <label for="coverageType">확인할 시설 유형</label>
+          <select id="coverageType">
+            <option value="hospital-care">병원·종합병원</option>
+          </select>
+          <p class="hint">격자마다 가장 가까운 시설까지 걸리는 시간을 확인해요.</p>
+        </div>
         <p id="hint" class="hint">지도에서 원하는 지점을 클릭해도 출발점을 설정할 수 있어요.</p>
         <div class="speed-setting">
           <label for="speed" id="speedLabel">보행 속도</label>
@@ -126,6 +135,11 @@
         <div class="result-title"><h2 id="routeTitle">도보 경로</h2></div>
         <div id="routeResult" class="route-result" aria-live="polite"></div>
       </section>
+      <section id="coveragePanel" class="results coverage-panel" aria-labelledby="coverageTitle" hidden>
+        <div class="result-title"><h2 id="coverageTitle">관악구 15분 접근성</h2></div>
+        <dl id="coverageResults" aria-live="polite"></dl>
+        <p id="coverageNote" class="routing-note"></p>
+      </section>
       <section id="scenarioPanel" class="results scenario-panel" aria-labelledby="scenarioTitle" hidden>
         <div class="result-title"><h2 id="scenarioTitle">시설 추가 전후 비교</h2></div>
         <ul id="scenarioResults" class="scenario-results" aria-live="polite"></ul>
@@ -133,6 +147,12 @@
         <section class="population-impact" aria-labelledby="impactTitle">
           <h3 id="impactTitle">15분 도달 인구</h3>
           <dl id="populationImpact" aria-live="polite"></dl>
+          <div id="effectControls" class="scenario-pickers effect-switch" role="group" aria-label="후보별 개선 효과 지도" hidden>
+            <button type="button" data-scenario-effect="both" aria-pressed="true">함께 보기</button>
+            <button type="button" data-scenario-effect="one" aria-pressed="false">후보 1만</button>
+            <button type="button" data-scenario-effect="two" aria-pressed="false">후보 2만</button>
+          </div>
+          <p id="effectStatus" class="routing-note effect-status" aria-live="polite" hidden></p>
           <p id="populationImpactNote" class="routing-note"></p>
         </section>
         <section id="candidateEvidence" class="population-impact" aria-labelledby="candidateEvidenceTitle" hidden>
@@ -175,6 +195,7 @@
         <div><i class="seg far"></i><span>10–15분</span></div>
         <div><i class="boundary"></i><span>관악구 경계</span></div>
       </div>
+      <section class="map-legend" aria-label="격자 분석 범례" id="analysisLegend" hidden></section>
       <button type="button" id="resetMap" class="reset-map">관악구 전체 보기</button>
     </section>
   </main>
