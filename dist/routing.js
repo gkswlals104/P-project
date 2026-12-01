@@ -113,24 +113,26 @@
     return flags & DISMOUNT ? walkingSpeed : speed;
   }
 
-  function explore(network, start, speed, limit = Infinity, walkingSpeed = speed) {
+  function exploreFrom(network, starts, speed, limit, walkingSpeed) {
     const travel = new Float64Array(network.nodes.length).fill(Infinity);
     const distance = new Float64Array(network.nodes.length);
     const previous = new Int32Array(network.nodes.length).fill(-1);
     const queue = new MinHeap();
-    const [a, b, length, flags] = network.edges[start.index];
-    const connector = start.distance / walkingSpeed;
-    const initialSpeed = speedOn(flags, speed, walkingSpeed);
-    const seed = (node, gap) => {
+    const seed = (node, gap, connector, initialSpeed, startDistance) => {
       const seconds = connector + gap / initialSpeed;
       if (seconds <= limit && seconds < travel[node]) {
         travel[node] = seconds;
-        distance[node] = start.distance + gap;
+        distance[node] = startDistance + gap;
         queue.push([seconds, node]);
       }
     };
-    if ((flags & 2) || start.part < EPS) seed(a, start.part * length);
-    if ((flags & 1) || start.part > 1 - EPS) seed(b, (1 - start.part) * length);
+    for (const start of starts) {
+      const [a, b, length, flags] = network.edges[start.index];
+      const connector = start.distance / walkingSpeed;
+      const initialSpeed = speedOn(flags, speed, walkingSpeed);
+      if ((flags & 2) || start.part < EPS) seed(a, start.part * length, connector, initialSpeed, start.distance);
+      if ((flags & 1) || start.part > 1 - EPS) seed(b, (1 - start.part) * length, connector, initialSpeed, start.distance);
+    }
 
     while (queue.items.length) {
       const [seconds, at] = queue.pop();
@@ -146,7 +148,11 @@
         }
       }
     }
-    return { travel, distance, previous, speed, walkingSpeed, start };
+    return { travel, distance, previous, speed, walkingSpeed };
+  }
+
+  function explore(network, start, speed, limit = Infinity, walkingSpeed = speed) {
+    return { ...exploreFrom(network, [start], speed, limit, walkingSpeed), start };
   }
 
   function reachable(network, search, limit) {
@@ -208,19 +214,50 @@
     if ((flags & 2) || end.part > 1 - EPS) {
       consider(v, 1 - end.part);
     }
-    if (start.index === end.index) {
-      const direction = end.part - start.part;
+    const startsOnEdge = search.startsByEdge?.get(end.index) || (start?.index === end.index ? [start] : []);
+    for (const nearby of startsOnEdge) {
+      const direction = end.part - nearby.part;
       if (Math.abs(direction) < EPS || (direction > 0 && (flags & 1)) || (direction < 0 && (flags & 2))) {
         const gap = Math.abs(direction) * length;
-        const direct = start.distance / walkingSpeed + gap / endSpeed;
+        const direct = nearby.distance / walkingSpeed + gap / endSpeed;
         if (direct < seconds) {
           seconds = direct;
-          lengthTraveled = start.distance + gap;
+          lengthTraveled = nearby.distance + gap;
           terminal = -1;
         }
       }
     }
     return { seconds: seconds + end.distance / walkingSpeed, distance: lengthTraveled + end.distance, terminal };
+  }
+
+  function reverseNetwork(network) {
+    if (network.reverse) return network.reverse;
+    const adjacency = network.nodes.map(() => []);
+    for (const [from, neighbors] of network.adjacency.entries()) {
+      for (const [to, length, flags] of neighbors) adjacency[to].push([from, length, flags]);
+    }
+    const edges = network.edges.map(([u, v, length, flags]) => [
+      u, v, length, (flags & ~3) | ((flags & 1) << 1) | ((flags & 2) >> 1),
+    ]);
+    network.reverse = { nodes: network.nodes, edges, adjacency };
+    return network.reverse;
+  }
+
+  function timesToDestinations(network, destinations, origins, speed, limit, walkingSpeed = speed) {
+    if (!destinations.length) return new Float64Array(origins.length).fill(Infinity);
+    // Traverse toward the origins so directed paths still measure travel to a facility.
+    const reverse = reverseNetwork(network);
+    const search = exploreFrom(reverse, destinations, speed, limit, walkingSpeed);
+    search.startsByEdge = new Map();
+    for (const destination of destinations) {
+      if (!search.startsByEdge.has(destination.index)) search.startsByEdge.set(destination.index, []);
+      search.startsByEdge.get(destination.index).push(destination);
+    }
+    return Float64Array.from(origins, origin => {
+      if (!origin) return Infinity;
+      const { seconds } = arrive(reverse, search, origin);
+      return seconds <= limit ? seconds : Infinity;
+    });
   }
 
   function route(network, search, end) {
@@ -237,7 +274,7 @@
     };
   }
 
-  const api = { meters, makeNetwork, snap, explore, reachable, arrive, route };
+  const api = { meters, makeNetwork, snap, explore, reachable, arrive, route, timesToDestinations };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.WalkRouting = api;
 })(globalThis);

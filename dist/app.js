@@ -1,6 +1,9 @@
 'use strict';
 
 const data = window.GWANAK_DATA;
+const populationData = window.GWANAK_POPULATION;
+const walkVolume = window.GWANAK_WALK_VOLUME;
+const candidateData = window.CandidateEvidence.create(walkVolume);
 const routing = window.WalkRouting;
 const byId = id => document.getElementById(id);
 const status = byId('mapStatus');
@@ -20,9 +23,32 @@ const BASEMAP_STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const BASEMAP_CREDITS = '© <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> · © <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>';
 const GATE_SNAP_M = 45;
 const ORIGIN_SNAP_M = 75;
+const NEARBY_WALK_END_M = 75;
+const POPULATION_CREDITS = '<a href="https://www.arcgis.com/home/item.html?id=47b0b8581930411a844f9352e633f8c0" target="_blank" rel="noopener">SGIS 인구 · 한국에스리</a>';
+const POPULATION_BANDS = [
+  { min: 1000, label: '1,000명 이상', color: '#383477', opacity: .62 },
+  { min: 500, label: '500–999명', color: '#5b57a1', opacity: .53 },
+  { min: 100, label: '100–499명', color: '#7779ba', opacity: .44 },
+  { min: 1, label: '1–99명', color: '#a4a9d7', opacity: .38 },
+  { min: 0, label: '0명', color: '#dce4fb', opacity: .23 },
+  { label: '값 없음', color: '#c2c8ce', opacity: .13 },
+];
+const WALK_CREDITS = 'CAMUS Lab · 보행 추정 통행';
+const WALK_BANDS = [
+  { min: 6000, label: '6,000건 이상', color: '#661639', weight: 5.4, dash: [] },
+  { min: 2000, label: '2,000–5,999건', color: '#c21f60', weight: 3.8, dash: [13, 8] },
+  { min: 500, label: '500–1,999건', color: '#d4509d', weight: 2.8, dash: [5, 6] },
+  { min: 1, label: '1–499건', color: '#9a748a', weight: 2, dash: [0.5, 5.5] },
+];
+const WALK_OPACITY = .92;
 const profiles = {
   foot: { name: '도보', label: '보행 속도', min: 0.8, max: 1.8, step: 0.1, digits: 1, unit: 'm/s', data },
   bicycle: { name: '자전거', label: '자전거 속도', min: 8, max: 15, step: 0.05, digits: 2, unit: 'km/h', data: data.bicycle },
+};
+const scenarioStyles = {
+  current: { label: '현재', color: '#536473', dashArray: '7 7' },
+  one: { label: '후보 1', color: '#6948a5' },
+  two: { label: '후보 2', color: '#a24c17' },
 };
 function mapBounds([west, south, east, north]) {
   return L.latLngBounds([south, west], [north, east]);
@@ -65,6 +91,225 @@ function textNode(tag, text, className) {
   node.textContent = text;
   if (className) node.className = className;
   return node;
+}
+
+function people(count) {
+  return count.toLocaleString('ko-KR') + '명';
+}
+
+function walkPeriod() {
+  if (!walkVolume) return '';
+  const date = value => [value.slice(0, 4), value.slice(4, 6), value.slice(6, 8)].join('.');
+  return date(walkVolume.days[0]) + '–' + date(walkVolume.days.at(-1));
+}
+
+function walkName(link) {
+  return link.name || '도로 구간 ' + link.id;
+}
+
+function syncBaseMap() {
+  const overlays = ['gridMap', 'walkMap'].some(id => byId(id).getAttribute('aria-pressed') === 'true');
+  byId('baseMap').setAttribute('aria-pressed', String(!overlays));
+}
+
+function pointerWalkLink(point) {
+  if (byId('walkMap').getAttribute('aria-pressed') !== 'true') return null;
+  const pixel = map.latLngToContainerPoint(point).add([8, 0]);
+  const radius = map.distance(point, map.containerPointToLatLng(pixel));
+  return candidateData.nearbyWalk([point.lat, point.lng], radius)
+    ?.sort((a, b) => a.distanceM - b.distanceM || b.trips - a.trips)[0] || null;
+}
+
+function installPopulationSwitch() {
+  const gridButton = byId('gridMap');
+  const legend = byId('populationLegend');
+  const container = map.getContainer();
+  if (!populationData) {
+    gridButton.disabled = true;
+    gridButton.title = '격자 인구 데이터 파일이 필요해요.';
+    return () => {};
+  }
+
+  for (const { color, label, opacity } of POPULATION_BANDS) {
+    const item = document.createElement('li');
+    const swatch = textNode('i', '');
+    swatch.style.backgroundColor = color;
+    swatch.style.opacity = Math.max(.35, opacity);
+    swatch.setAttribute('aria-hidden', 'true');
+    item.append(swatch, document.createTextNode(label));
+    byId('populationScale').append(item);
+  }
+
+  let layer;
+  let cells;
+  const tooltip = L.tooltip({ direction: 'bottom', offset: [0, 12], className: 'selected-map-tooltip' });
+  function inspectCell(event) {
+    if (map.dragging.moving() || event.target.closest('.leaflet-control, .leaflet-marker-icon, .leaflet-popup')) {
+      tooltip.remove();
+      return;
+    }
+    const point = map.mouseEventToLatLng(event);
+    if (pointerWalkLink(point)) {
+      tooltip.remove();
+      return;
+    }
+    const cell = cells.find(polygon => {
+      if (!polygon.getBounds().contains(point)) return false;
+      // The SGIS grid rings are convex, including after conversion to latitude/longitude.
+      const ring = polygon.getLatLngs()[0];
+      let side = 0;
+      return ring.every((a, i) => {
+        const b = ring[(i + 1) % ring.length];
+        const cross = (b.lng - a.lng) * (point.lat - a.lat) - (b.lat - a.lat) * (point.lng - a.lng);
+        const direction = Math.sign(cross);
+        side ||= direction;
+        return !direction || direction === side;
+      });
+    });
+    if (!cell) {
+      tooltip.remove();
+      return;
+    }
+    const { population, grid_id, boundary_overlap } = cell.feature.properties;
+    if (tooltip.getContent()?.dataset?.gridId !== grid_id) {
+      const info = textNode('div', '', 'selected-pin-info');
+      info.dataset.gridId = grid_id;
+      info.append(textNode('strong', population === null ? '인구값 없음' : people(population)));
+      info.append(textNode('span', grid_id + (boundary_overlap ? ' · 구 경계 겹침' : '')));
+      tooltip.setContent(info);
+    }
+    tooltip.setLatLng(point).addTo(map);
+  }
+
+  function setGridVisible(visible) {
+    if (visible === Boolean(layer && map.hasLayer(layer))) return;
+    if (visible && !layer) {
+      const renderer = canvasInPane('populationGrid', 350, .2);
+      layer = L.geoJSON(populationData, {
+        style({ properties: { population } }) {
+          const band = POPULATION_BANDS.find(item => population !== null && population >= item.min)
+            || POPULATION_BANDS.at(-1);
+          return { renderer, color: '#514e71', opacity: .34, weight: .75, interactive: false,
+            fillColor: band.color, fillOpacity: band.opacity };
+        },
+      });
+      cells = layer.getLayers();
+    }
+    if (visible) {
+      layer.addTo(map);
+      map.attributionControl.addAttribution(POPULATION_CREDITS);
+      container.addEventListener('mousemove', inspectCell);
+      container.addEventListener('click', inspectCell);
+    } else {
+      layer?.remove();
+      tooltip.remove();
+      map.attributionControl.removeAttribution(POPULATION_CREDITS);
+      container.removeEventListener('mousemove', inspectCell);
+      container.removeEventListener('click', inspectCell);
+    }
+    gridButton.setAttribute('aria-pressed', String(visible));
+    legend.hidden = !visible;
+    syncBaseMap();
+  }
+  gridButton.addEventListener('click', () => setGridVisible(gridButton.getAttribute('aria-pressed') !== 'true'));
+  container.addEventListener('mouseleave', () => tooltip.remove());
+  map.on('movestart', () => tooltip.remove());
+  return setGridVisible;
+}
+
+function installWalkSwitch() {
+  const button = byId('walkMap');
+  const legend = byId('walkVolumeLegend');
+  const container = map.getContainer();
+  if (!walkVolume) {
+    button.disabled = true;
+    button.title = '보행 통행량 데이터 파일이 필요해요.';
+    return () => {};
+  }
+  byId('walkVolumePeriod').textContent = walkPeriod();
+  for (const { color, label, weight, dash } of WALK_BANDS) {
+    const item = textNode('li', '');
+    const swatch = textNode('canvas', '');
+    const width = 42, height = 10;
+    const scale = window.devicePixelRatio || 1;
+    swatch.width = Math.round(width * scale);
+    swatch.height = Math.round(height * scale);
+    swatch.style.width = width + 'px';
+    swatch.style.height = height + 'px';
+    swatch.setAttribute('aria-hidden', 'true');
+    const pen = swatch.getContext('2d');
+    pen.scale(swatch.width / width, swatch.height / height);
+    pen.strokeStyle = color;
+    pen.globalAlpha = WALK_OPACITY;
+    pen.lineWidth = weight;
+    pen.lineCap = 'round';
+    pen.setLineDash(dash);
+    pen.beginPath();
+    pen.moveTo(3, height / 2);
+    pen.lineTo(width - 3, height / 2);
+    pen.stroke();
+    item.append(swatch, document.createTextNode(label));
+    byId('walkVolumeScale').append(item);
+  }
+
+  let layer;
+  const tooltip = L.tooltip({ direction: 'bottom', offset: [0, 12], className: 'selected-map-tooltip' });
+  function inspectLink(event) {
+    if (map.dragging.moving() || event.target.closest('.leaflet-control, .leaflet-marker-icon, .leaflet-popup')) {
+      tooltip.remove();
+      return;
+    }
+    const point = map.mouseEventToLatLng(event);
+    const link = pointerWalkLink(point);
+    if (!link) {
+      tooltip.remove();
+      return;
+    }
+    if (tooltip.getContent()?.dataset?.linkId !== link.id) {
+      const info = textNode('div', '', 'selected-pin-info');
+      info.dataset.linkId = link.id;
+      info.append(textNode('strong', walkName(link)));
+      info.append(textNode('span', link.trips.toLocaleString('ko-KR') + '건 · 도보 추정'));
+      info.append(textNode('span', walkPeriod()));
+      tooltip.setContent(info);
+    }
+    tooltip.setLatLng(point).addTo(map);
+  }
+
+  function setWalkVisible(visible) {
+    if (visible === Boolean(layer && map.hasLayer(layer))) return;
+    if (visible && !layer) {
+      const renderer = canvasInPane('walkVolume', 425, .2);
+      const byBand = WALK_BANDS.map(() => []);
+      for (const link of walkVolume.links) {
+        const band = WALK_BANDS.findIndex(item => link.trips >= item.min);
+        byBand[band].push(...link.lines.map(line => L.GeoJSON.coordsToLatLngs(line)));
+      }
+      layer = L.layerGroup(WALK_BANDS.map(({ color, weight, dash }, i) => L.polyline(byBand[i], {
+        renderer, interactive: false, color, weight, opacity: WALK_OPACITY,
+        dashArray: dash.length ? dash.join(' ') : null,
+      })).reverse());
+    }
+    if (visible) {
+      layer.addTo(map);
+      map.attributionControl.addAttribution(WALK_CREDITS);
+      container.addEventListener('mousemove', inspectLink);
+      container.addEventListener('click', inspectLink);
+    } else {
+      layer.remove();
+      tooltip.remove();
+      map.attributionControl.removeAttribution(WALK_CREDITS);
+      container.removeEventListener('mousemove', inspectLink);
+      container.removeEventListener('click', inspectLink);
+    }
+    button.setAttribute('aria-pressed', String(visible));
+    legend.hidden = !visible;
+    syncBaseMap();
+  }
+  button.addEventListener('click', () => setWalkVisible(button.getAttribute('aria-pressed') !== 'true'));
+  container.addEventListener('mouseleave', () => tooltip.remove());
+  map.on('movestart', () => tooltip.remove());
+  return setWalkVisible;
 }
 
 function categoryDot(group) {
@@ -203,6 +448,9 @@ const state = {
   reach: searchPlaces[0], from: searchPlaces[0], to: null,
   routeTarget: 'destinationSearch', found: [],
 };
+const scenario = {
+  origin: null, one: null, two: null, type: 'hospital-care', target: 'one',
+};
 
 function activeRouting() {
   const profile = profiles[state.transport];
@@ -230,8 +478,7 @@ function message(text) {
   status.hidden = !text;
 }
 
-function endMarker(place, kind = 'origin') {
-  const label = kind === 'origin' ? '출발' : '도착';
+function endMarker(place, kind = 'origin', label = kind === 'origin' ? '출발' : '도착') {
   const icon = textNode('span', '', 'selected-pin');
   icon.append(textNode('span', '', 'selected-pin-dot'),
               textNode('span', label, 'selected-pin-label'));
@@ -443,6 +690,18 @@ function renderReach() {
   edgeWarning(state.reach.point, profile, speed);
 }
 
+function nearbyWalkingDestination(network, search, points) {
+  let nearest = null;
+  for (const point of points) {
+    const snap = routing.snap(network, point, NEARBY_WALK_END_M);
+    if (!snap || (nearest && snap.distance >= nearest.gap)) continue;
+    // Finish on the network. The straight-line gap to the facility is not a route.
+    const result = routing.route(network, search, { ...snap, point: snap.coordinate, distance: 0 });
+    if (result) nearest = { point: snap.coordinate, gap: snap.distance, result };
+  }
+  return nearest;
+}
+
 function renderRoute(fit = false) {
   clearMapOverlays();
   const info = byId('routeResult');
@@ -474,21 +733,42 @@ function renderRoute(fit = false) {
     return;
   }
   const search = routing.explore(network, from, speed, Infinity, walkingSpeed);
-  const to = state.to.facility && !state.to.entrance ? timeTo(network, search, access.get(state.to.facility) || [])?.access
-    : routing.snap(network, state.to.point, GATE_SNAP_M);
-  const result = to && routing.route(network, search, to);
+  const facility = state.to.facility;
+  const useFacilityEntrances = facility && !state.to.entrance;
+  const connections = useFacilityEntrances ? access.get(facility) || []
+    : [routing.snap(network, state.to.point, GATE_SNAP_M)].filter(Boolean);
+  const to = timeTo(network, search, connections)?.access;
+  const nearby = !connections.length && facility && state.transport === 'foot'
+    ? nearbyWalkingDestination(network, search, useFacilityEntrances ? facility.entrances : [state.to.point])
+    : null;
+  const result = to ? routing.route(network, search, to) : nearby?.result;
   if (!result) {
-    info.textContent = state.avoidStairs ? '두 지점 사이에 계단을 피할 수 있는 경로를 찾지 못했어요.'
-      : '두 지점 사이 연결된 ' + profile.name + ' 경로를 찾지 못했어요.';
+    if (!connections.length) {
+      info.textContent = '목적지 ' + (facility ? '출입구' : '좌표') + '에서 ' + GATE_SNAP_M
+        + 'm 안에 ' + profile.name + ' 도로망과 연결되는 지점을 찾지 못했어요.';
+    } else {
+      info.textContent = state.avoidStairs ? '두 지점 사이에 계단을 피할 수 있는 경로를 찾지 못했어요.'
+        : '두 지점 사이 연결된 ' + profile.name + ' 경로를 찾지 못했어요.';
+    }
     return;
   }
   originMarker.setLatLng(from.point);
-  destinationMarker.setLatLng(to.point);
-  info.append(textNode('div', exactTime(result.seconds) + ' · ' + Math.round(result.distance).toLocaleString('ko-KR') + 'm', 'route-metrics'));
+  if (nearby) {
+    endpoints.removeLayer(destinationMarker);
+    endMarker({ name: facility.name + ' 인근 보행로', point: nearby.point, fromMap: true }, 'destination', '안내 끝');
+  } else {
+    destinationMarker.setLatLng(to.point);
+  }
+  const prefix = nearby ? '인근 보행로까지 · ' : '';
+  info.append(textNode('div', prefix + exactTime(result.seconds) + ' · ' + Math.round(result.distance).toLocaleString('ko-KR') + 'm', 'route-metrics'));
   info.append(textNode('p', state.from.name + ' → ' + state.to.name));
-  if (state.to.facility) {
+  if (nearby) {
+    info.append(textNode('p', '안내가 끝나는 보행로에서 등록된 출입구까지 직선 약 ' + Math.round(nearby.gap)
+      + 'm예요. 이 구간은 보행 연결을 따로 확인해야 해요.'));
+  }
+  if (facility) {
     const detail = textNode('div', '', 'place-detail');
-    appendFacilityDetails(detail, state.to.facility, to);
+    appendFacilityDetails(detail, facility, to);
     info.append(detail);
   }
   L.polyline(result.path, { renderer: overlay, color: '#fff', weight: 8, interactive: false }).addTo(paths);
@@ -496,24 +776,295 @@ function renderRoute(fit = false) {
   if (fit) map.fitBounds(route.getBounds().pad(.24), { animate: false, maxZoom: 16 });
 }
 
+function scenarioFacilities(access) {
+  return Array.from(access).filter(([facility]) => scenario.type === 'hospital-care'
+    ? facility.type === '병원' || facility.type === '종합병원'
+    : facility.type === scenario.type);
+}
+
+function nearestScenarioFacility(network, search, existing) {
+  let nearest = null;
+  for (const [facility, entrances] of existing) {
+    const arrival = timeTo(network, search, entrances);
+    if (arrival && (!nearest || arrival.seconds < nearest.seconds)) nearest = { ...arrival, facility };
+  }
+  return nearest;
+}
+
+const populationOriginCache = new WeakMap();
+let populatedCells;
+let populationBaseline;
+
+function renderPopulationImpact({ profile, network, speed, walkingSpeed }, existing, candidates) {
+  const benefits = new Map();
+  const results = byId('populationImpact');
+  const note = byId('populationImpactNote');
+  results.replaceChildren();
+  byId('impactTitle').textContent = '관악구 ' + profile.name + ' 15분 도달 인구';
+  if (!populationData) {
+    note.textContent = '격자 인구 데이터 파일을 불러오지 못했어요.';
+    return benefits;
+  }
+
+  populatedCells ??= populationData.features.filter(({ properties }) => properties.population > 0)
+    .map(({ geometry, properties }) => {
+      const center = L.latLngBounds(L.GeoJSON.coordsToLatLngs(geometry.coordinates[0])).getCenter();
+      return { point: [center.lat, center.lng], residents: properties.population };
+    });
+  if (!populationOriginCache.has(network)) {
+    populationOriginCache.set(network, populatedCells.map(({ point }) => routing.snap(network, point, ORIGIN_SNAP_M)));
+  }
+  const origins = populationOriginCache.get(network);
+  const estimate = destinations => routing.timesToDestinations(network, destinations, origins, speed, MAX_TIME, walkingSpeed);
+  if (populationBaseline?.network !== network || populationBaseline.speed !== speed
+      || populationBaseline.walkingSpeed !== walkingSpeed || populationBaseline.type !== scenario.type) {
+    const arrivals = estimate(existing.flatMap(([, entrances]) => entrances));
+    let covered = 0;
+    let disconnected = 0;
+    for (const [index, origin] of origins.entries()) {
+      const { residents } = populatedCells[index];
+      if (!origin) disconnected += residents;
+      if (Number.isFinite(arrivals[index])) covered += residents;
+    }
+    populationBaseline = { network, speed, walkingSpeed, type: scenario.type, arrivals, covered, disconnected };
+  }
+
+  const { arrivals, covered, disconnected } = populationBaseline;
+  function addResult(label, value, increase) {
+    const detail = document.createElement('dd');
+    detail.append(textNode('strong', value));
+    if (increase !== undefined) detail.append(textNode('span', '신규 +' + people(increase), 'population-increase'));
+    results.append(textNode('dt', label), detail);
+  }
+  addResult('현재', people(covered));
+  for (const [slot, entrance] of candidates) {
+    const { label } = scenarioStyles[slot];
+    if (!entrance) {
+      addResult(label + ' 추가', '도로망 연결 불가');
+      continue;
+    }
+    const proposed = estimate([entrance]);
+    let increase = 0;
+    for (const [index, seconds] of proposed.entries()) {
+      if (Number.isFinite(seconds) && !Number.isFinite(arrivals[index])) increase += populatedCells[index].residents;
+    }
+    const after = covered + increase;
+    benefits.set(slot, { before: covered, after, newlyCovered: increase });
+    addResult(label + ' 추가', people(after), increase);
+  }
+  note.textContent = '후보를 한 곳씩 추가한 결과예요. 2024년 100m 격자 중심과 수록 시설 출입구를 도로망으로 연결해 추정했어요. 값이 없는 격자'
+    + (disconnected ? '와 도로망에 연결되지 않은 ' + people(disconnected) : '')
+    + '는 집계에서 제외했어요.';
+  return benefits;
+}
+
+let parcelState = 'unloaded';
+let latestBenefits;
+
+function loadParcels() {
+  parcelState = 'loading';
+  const script = document.createElement('script');
+  script.src = 'parcel-data.js';
+  function finish() {
+    parcelState = Array.isArray(window.GWANAK_PARCELS) ? 'ready' : 'unavailable';
+    if (parcelState === 'ready') candidateData.setParcels(window.GWANAK_PARCELS);
+    if (state.mode === 'scenario') renderCandidateComparison(latestBenefits);
+  }
+  script.addEventListener('load', finish, { once: true });
+  script.addEventListener('error', finish, { once: true });
+  document.head.append(script);
+}
+
+function renderCandidateComparison(benefits) {
+  latestBenefits = benefits;
+  const panel = byId('candidateEvidence');
+  const target = byId('candidateComparison');
+  const slots = ['one', 'two'].filter(slot => scenario[slot]);
+  panel.hidden = !slots.length;
+  target.replaceChildren();
+  scenario.comparison = slots.map(slot => ({
+    slot, point: scenario[slot].point, population: benefits.get(slot) ?? null,
+    ...candidateData.compare(scenario[slot].point),
+  }));
+  if (!slots.length) return;
+  if (parcelState === 'unloaded') loadParcels();
+
+  const number = value => value.toLocaleString('ko-KR');
+  const table = textNode('table', '', 'candidate-table');
+  table.setAttribute('aria-labelledby', 'candidateEvidenceTitle');
+  const heading = table.createTHead().insertRow();
+  function header(row, value, scope) {
+    const node = textNode('th', value);
+    node.scope = scope;
+    row.append(node);
+  }
+  header(heading, '비교 항목', 'col');
+  for (const slot of slots) header(heading, scenarioStyles[slot].label, 'col');
+  const body = table.createTBody();
+  const parcelMessages = {
+    unavailable: parcelState === 'loading' ? '필지 자료 불러오는 중' : '필지 자료 불러오기 실패',
+    unmatched: '수록 필지 없음',
+    ambiguous: '여러 필지에 걸침',
+  };
+  function parcelValue(site, value) {
+    return site.status === 'found' ? value(site) : parcelMessages[site.status];
+  }
+  const rows = [
+    ['신규 15분 도달', ({ population }) => population ? '+' + people(population.newlyCovered) : '산출 불가'],
+    ['100m 내 통행 최다 구간', ({ walk }) => {
+      if (!walk) return '통행량 자료 없음';
+      if (!walk.strongest) return '집계된 구간 없음';
+      const { strongest } = walk;
+      return [
+        number(strongest.trips) + '건',
+        walkName(strongest) + ' · 약 ' + number(Math.round(strongest.distanceM)) + 'm',
+      ];
+    }],
+    ['필지·지목', ({ parcel }) => parcelValue(parcel, site => [
+      site.address + ' · ' + (site.landUse || '지목 미확인'),
+      ['도로', '하천', '구거', '철도용지'].includes(site.landUse) ? '후보 위치 재검토' : '',
+    ])],
+    ['필지 도형 면적', ({ parcel }) => parcelValue(parcel, site => number(site.areaM2) + '㎡')],
+    ['용도지역', ({ parcel }) => parcelValue(parcel, site => site.zones.join(', ') || '중첩 자료 없음')],
+    ['도로 필지 접면', ({ parcel }) => parcelValue(parcel, site => {
+      if (site.roadBoundaryM === null) return site.landUse === '도로' ? '도로 필지 자체' : '확인 불가';
+      return site.roadBoundaryM > 0 ? '약 ' + number(site.roadBoundaryM) + 'm 인접' : '인접 경계 미확인';
+    })],
+    ['개발제한구역', ({ parcel }) => parcelValue(parcel, site => site.greenbelt ? '중첩 있음' : '중첩 없음')],
+  ];
+  for (const [label, getValue] of rows) {
+    const row = body.insertRow();
+    header(row, label, 'row');
+    for (const candidate of scenario.comparison) {
+      const [main, detail] = [getValue(candidate)].flat();
+      const cell = row.insertCell();
+      cell.textContent = main;
+      if (detail) cell.append(textNode('small', detail));
+    }
+  }
+  target.append(table);
+  byId('candidateEvidenceNote').textContent =
+    '통행량은 후보에서 직선 100m 이내 도로 중 가장 통행이 많았던 한 구간의 도보 추정 건수예요'
+    + (walkVolume ? ' (' + walkPeriod() + ')' : '') + '. 부지 정보는 지적도와 서울시 도시계획 자료 기준이며, 실제 건립 가능 여부는 별도 확인이 필요해요.';
+}
+
+function scenarioRow(slot, detail, result) {
+  const { label, color } = scenarioStyles[slot];
+  const item = textNode('li', '');
+  item.style.setProperty('--scenario-color', color);
+  const heading = textNode('strong', '', 'scenario-result-label');
+  const dot = textNode('span', '', 'scenario-result-dot');
+  dot.setAttribute('aria-hidden', 'true');
+  heading.append(dot, document.createTextNode(label));
+  const metric = textNode('span', result ? exactTime(result.seconds) : '—', 'scenario-result-metric');
+  if (result && result.seconds <= MAX_TIME) metric.classList.add('scenario-pass');
+  item.append(heading, metric, textNode('span', detail, 'scenario-detail'));
+  return item;
+}
+
+function drawScenarioPath(slot, result) {
+  const { color, dashArray } = scenarioStyles[slot];
+  L.polyline(result.path, { renderer: overlay, color, dashArray, weight: 5, opacity: .92, interactive: false }).addTo(paths);
+}
+
+function renderScenario(fit = false) {
+  clearMapOverlays();
+  const list = byId('scenarioResults');
+  list.replaceChildren();
+  byId('scenarioClear').hidden = !scenario.one && !scenario.two;
+  byId('currentStart').textContent = scenario.origin.name;
+  const model = activeRouting();
+  const { profile, network, access, bounds, speed, walkingSpeed } = model;
+  const existing = scenarioFacilities(access);
+  const candidates = new Map();
+  for (const slot of ['one', 'two']) {
+    const candidate = scenario[slot];
+    if (candidate) candidates.set(slot, bounds.contains(candidate.point) && routing.snap(network, candidate.point, GATE_SNAP_M));
+  }
+  const benefits = renderPopulationImpact(model, existing, candidates);
+  renderCandidateComparison(benefits);
+  const origin = endMarker(scenario.origin);
+  const start = bounds.contains(scenario.origin.point) && startFor(network, access, scenario.origin);
+  if (!start) {
+    list.append(textNode('li', '출발지를 현재 이동 조건의 도로망에 연결할 수 없어요. 다른 출발지를 선택해 주세요.', 'scenario-empty'));
+    if (fit) map.setView(scenario.origin.point, 15, { animate: false });
+    return;
+  }
+  origin.setLatLng(start.point);
+  const search = routing.explore(network, start, speed, Infinity, walkingSpeed);
+  const nearest = nearestScenarioFacility(network, search, existing);
+  const baseline = nearest && routing.route(network, search, nearest.access);
+  const points = [start.point];
+  if (baseline) {
+    const { facility } = nearest;
+    drawScenarioPath('current', baseline);
+    const marker = endMarker({ ...facility, point: nearest.access.point }, 'scenario-current', '현재');
+    const detail = textNode('div', '', 'place-detail');
+    detail.append(textNode('strong', facility.name));
+    appendFacilityDetails(detail, facility, nearest.access);
+    marker.bindPopup(detail);
+    points.push(...baseline.path);
+    list.append(scenarioRow('current', facility.name + (baseline.seconds <= MAX_TIME ? ' · 15분 이내' : ' · 15분 초과'), baseline));
+  } else {
+    list.append(scenarioRow('current', '이 시설 유형으로 연결되는 기존 경로가 없어요.'));
+  }
+
+  for (const [slot, destination] of candidates) {
+    const candidate = scenario[slot];
+    const { label } = scenarioStyles[slot];
+    endMarker(candidate, 'scenario-' + slot, label);
+    points.push(candidate.point);
+    const proposed = destination && routing.route(network, search, destination);
+    const place = candidate.fromMap ? '' : candidate.name + ' · ';
+    if (!proposed) {
+      list.append(scenarioRow(slot, place + '가상 출입구에 연결되는 경로가 없어요.'));
+      continue;
+    }
+    drawScenarioPath(slot, proposed);
+    points.push(...proposed.path);
+    const threshold = proposed.seconds <= MAX_TIME
+      ? (!baseline || baseline.seconds > MAX_TIME ? '새로 15분 이내' : '15분 이내')
+      : '15분 초과';
+    let change = '새 경로 연결';
+    if (baseline) {
+      const delta = Math.round(baseline.seconds - proposed.seconds);
+      if (delta > 0) change = exactTime(delta) + ' 단축';
+      else if (delta < 0) change = '기존보다 ' + exactTime(-delta) + ' 더 걸림';
+      else change = '기존 시설과 같은 시간';
+    }
+    list.append(scenarioRow(slot, place + change + ' · ' + threshold, proposed));
+  }
+  if (fit) map.fitBounds(L.latLngBounds(points).pad(.22), { animate: false, maxZoom: 16 });
+  edgeWarning(scenario.origin.point, profile, speed);
+}
+
+function renderMode() {
+  if (state.mode === 'reach') renderReach();
+  else if (state.mode === 'route') renderRoute();
+  else renderScenario();
+}
+
 function setMode(mode, render = true) {
   state.mode = mode;
   const isReach = mode === 'reach';
-  for (const [button, selected] of [[byId('reachMode'), isReach], [byId('routeMode'), !isReach]]) {
+  const isScenario = mode === 'scenario';
+  for (const name of ['reach', 'route', 'scenario']) {
+    const selected = name === mode;
+    const button = byId(name + 'Mode');
     button.classList.toggle('active', selected);
     button.setAttribute('aria-pressed', String(selected));
+    byId(name + 'Form').hidden = !selected;
+    byId(name + 'Panel').hidden = !selected;
   }
-  byId('reachForm').hidden = !isReach;
-  byId('routeForm').hidden = isReach;
-  byId('reachPanel').hidden = !isReach;
-  byId('routePanel').hidden = isReach;
   byId('mapLegend').hidden = !isReach;
+  byId('hint').hidden = isScenario;
   byId('hint').textContent = isReach ? '지도에서 원하는 지점을 클릭해도 출발점을 설정할 수 있어요.'
     : '입력란을 먼저 선택하면 지도에서 출발지나 목적지를 찍을 수 있어요.';
-  if (render) {
-    if (isReach) renderReach();
-    else renderRoute();
+  if (isScenario && !scenario.origin) {
+    selectPlace('scenarioOrigin', state.reach, false);
+    return;
   }
+  if (render) renderMode();
 }
 
 function choices(query) {
@@ -539,7 +1090,8 @@ const selections = {};
 function selectPlace(field, entry, pan = true) {
   byId(field).value = entry.name;
   selections[field] = { text: entry.name, entry };
-  byId({ placeSearch: 'placeOptions', originSearch: 'originOptions', destinationSearch: 'destinationOptions' }[field]).hidden = true;
+  byId({ placeSearch: 'placeOptions', originSearch: 'originOptions', destinationSearch: 'destinationOptions',
+    scenarioOrigin: 'scenarioOriginOptions' }[field]).hidden = true;
   if (field === 'placeSearch') {
     state.reach = entry;
     if (!state.to) {
@@ -549,6 +1101,9 @@ function selectPlace(field, entry, pan = true) {
     }
     if (pan) map.setView(entry.point, Math.max(map.getZoom(), 15), { animate: false });
     renderReach();
+  } else if (field === 'scenarioOrigin') {
+    scenario.origin = entry;
+    renderScenario(pan);
   } else {
     if (field === 'originSearch') state.from = entry;
     else state.to = entry;
@@ -584,7 +1139,7 @@ function setupSearch(field, options) {
   }
   input.addEventListener('input', complete);
   input.addEventListener('focus', () => {
-    if (field !== 'placeSearch') state.routeTarget = field;
+    if (field === 'originSearch' || field === 'destinationSearch') state.routeTarget = field;
   });
   input.addEventListener('keydown', event => {
     if (event.key === 'Escape') panel.hidden = true;
@@ -601,6 +1156,61 @@ function setupSearch(field, options) {
 setupSearch('placeSearch', 'placeOptions');
 setupSearch('originSearch', 'originOptions');
 setupSearch('destinationSearch', 'destinationOptions');
+setupSearch('scenarioOrigin', 'scenarioOriginOptions');
+
+const scenarioType = byId('scenarioType');
+for (const { group, label } of facilityFilters) {
+  const types = [...new Set(facilities.filter(facility => facility.group === group).map(facility => facility.type))];
+  if (!types.length) continue;
+  const options = document.createElement('optgroup');
+  options.label = label;
+  for (const type of types.sort((a, b) => a.localeCompare(b, 'ko-KR'))) {
+    const option = textNode('option', type);
+    option.value = type;
+    options.append(option);
+  }
+  scenarioType.append(options);
+}
+scenarioType.addEventListener('change', () => {
+  scenario.type = scenarioType.value;
+  renderScenario();
+});
+
+const scenarioPickers = document.querySelectorAll('[data-scenario-target]');
+function setScenarioTarget(target) {
+  scenario.target = target;
+  for (const picker of scenarioPickers) {
+    picker.setAttribute('aria-pressed', String(picker.dataset.scenarioTarget === target));
+  }
+  byId('scenarioHint').textContent = target === 'origin' ? '지도에서 새 출발지를 찍어 주세요.'
+    : '지도에서 ' + scenarioStyles[target].label + '의 가상 출입구를 찍어 주세요.';
+}
+for (const picker of scenarioPickers) {
+  picker.addEventListener('click', () => setScenarioTarget(picker.dataset.scenarioTarget));
+}
+byId('scenarioForm').addEventListener('submit', event => {
+  event.preventDefault();
+  const origin = matchInput('scenarioOrigin');
+  if (origin) selectPlace('scenarioOrigin', origin);
+  else message('수록된 장소를 검색하거나 지도에서 출발지를 직접 선택해 주세요.');
+});
+byId('scenarioDemo').addEventListener('click', () => {
+  const origin = searchPlaces.find(entry => entry.facility?.id === 'osm-node-4881890753');
+  if (!origin) {
+    message('난향동 예시에 필요한 출발지 데이터를 찾을 수 없어요.');
+    return;
+  }
+  scenario.type = scenarioType.value = 'hospital-care';
+  scenario.one = { name: '난향15길 일대', point: [37.4635648, 126.9144407] };
+  scenario.two = { name: '원신길 일대', point: [37.4607651, 126.9301048] };
+  setScenarioTarget('one');
+  selectPlace('scenarioOrigin', origin);
+});
+byId('scenarioClear').addEventListener('click', () => {
+  scenario.one = scenario.two = null;
+  setScenarioTarget('one');
+  renderScenario();
+});
 
 byId('reachForm').addEventListener('submit', event => {
   event.preventDefault();
@@ -622,6 +1232,7 @@ byId('routeForm').addEventListener('submit', event => {
 
 byId('reachMode').addEventListener('click', () => setMode('reach'));
 byId('routeMode').addEventListener('click', () => setMode('route'));
+byId('scenarioMode').addEventListener('click', () => setMode('scenario'));
 byId('resetMap').addEventListener('click', wholeDistrict);
 filters.addEventListener('click', event => {
   const button = event.target.closest('button[data-group]');
@@ -682,12 +1293,24 @@ byId('speed').addEventListener('input', event => {
   state.speeds[state.transport] = Number(event.target.value);
   showSpeed();
   cancelAnimationFrame(scheduled);
-  scheduled = requestAnimationFrame(() => state.mode === 'reach' ? renderReach() : renderRoute());
+  scheduled = requestAnimationFrame(renderMode);
 });
 
 map.on('click', event => {
   const point = [event.latlng.lat, event.latlng.lng];
   const label = point.map(value => value.toFixed(5)).join(', ');
+  if (state.mode === 'scenario') {
+    const target = scenario.target;
+    if (target === 'origin') {
+      selectPlace('scenarioOrigin', { name: label, point, fromMap: true }, false);
+      setScenarioTarget('one');
+    } else {
+      scenario[target] = { name: scenarioStyles[target].label, point, fromMap: true };
+      if (target === 'one' && !scenario.two) setScenarioTarget('two');
+      renderScenario();
+    }
+    return;
+  }
   const field = state.mode === 'reach' ? 'placeSearch' : state.routeTarget;
   selectPlace(field, { name: label, point, fromMap: true }, false);
 });
@@ -697,5 +1320,11 @@ byId('originSearch').value = state.from.name;
 selections.placeSearch = { text: state.reach.name, entry: state.reach };
 selections.originSearch = selections.placeSearch;
 map.setView(data.start, 15);
+const setGridVisible = installPopulationSwitch();
+const setWalkVisible = installWalkSwitch();
+byId('baseMap').addEventListener('click', () => {
+  setGridVisible(false);
+  setWalkVisible(false);
+});
 renderReach();
 installBasemap();

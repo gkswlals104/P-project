@@ -7,13 +7,16 @@
   <title>관악구 15분 생활권 v2</title>
   <link rel="stylesheet" href="vendor/leaflet.css">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=walk-line-bands">
   <script defer src="vendor/leaflet.js"></script>
   <script defer src="vendor/maplibre-gl.js"></script>
   <script defer src="vendor/leaflet-maplibre-gl.js"></script>
   <script defer src="map-data.js"></script>
-  <script defer src="routing.js"></script>
-  <script defer src="app.js"></script>
+  <script defer src="population-data.js"></script>
+  <script defer src="walk-volume-data.js"></script>
+  <script defer src="candidate-evidence.js"></script>
+  <script defer src="routing.js?v=population-2024"></script>
+  <script defer src="app.js?v=nearby-walk-end"></script>
 </head>
 <body>
   <header class="top">
@@ -34,6 +37,7 @@
         <div class="view-switch">
           <button type="button" class="mode active" id="reachMode" aria-pressed="true">생활권 탐색</button>
           <button type="button" class="mode" id="routeMode" aria-pressed="false">두 지점 길찾기</button>
+          <button type="button" class="mode" id="scenarioMode" aria-pressed="false">개선안 비교</button>
         </div>
       </div>
     </div>
@@ -62,6 +66,32 @@
             <div id="destinationOptions" class="suggestions" hidden></div>
           </div>
           <button type="submit" class="go route-submit">경로 확인</button>
+        </form>
+        <form id="scenarioForm" class="mode-form scenario-form" hidden>
+          <div class="scenario-form-heading">
+            <label for="scenarioOrigin">출발지</label>
+            <button class="scenario-demo" type="button" id="scenarioDemo">난향동 예시 불러오기</button>
+          </div>
+          <div class="route-field">
+            <div class="input-line">
+              <input id="scenarioOrigin" type="search" placeholder="시설명이나 주소 검색" autocomplete="off" aria-controls="scenarioOriginOptions">
+              <button type="submit" class="go">검색</button>
+            </div>
+            <div id="scenarioOriginOptions" class="suggestions" hidden></div>
+          </div>
+          <label for="scenarioType">추가할 시설 유형</label>
+          <select id="scenarioType">
+            <option value="hospital-care">병원·종합병원</option>
+          </select>
+          <div class="scenario-pickers" role="group" aria-label="지도에 지정할 위치">
+            <button type="button" data-scenario-target="origin" aria-pressed="false">출발지</button>
+            <button type="button" data-scenario-target="one" aria-pressed="true">후보 1</button>
+            <button type="button" data-scenario-target="two" aria-pressed="false">후보 2</button>
+          </div>
+          <div class="scenario-pick-help">
+            <p id="scenarioHint" class="hint">지도에서 후보 1의 가상 출입구를 찍어 주세요.</p>
+            <button class="scenario-demo" type="button" id="scenarioClear" hidden>후보 지우기</button>
+          </div>
         </form>
         <p id="hint" class="hint">지도에서 원하는 지점을 클릭해도 출발점을 설정할 수 있어요.</p>
         <div class="speed-setting">
@@ -96,6 +126,21 @@
         <div class="result-title"><h2 id="routeTitle">도보 경로</h2></div>
         <div id="routeResult" class="route-result" aria-live="polite"></div>
       </section>
+      <section id="scenarioPanel" class="results scenario-panel" aria-labelledby="scenarioTitle" hidden>
+        <div class="result-title"><h2 id="scenarioTitle">시설 추가 전후 비교</h2></div>
+        <ul id="scenarioResults" class="scenario-results" aria-live="polite"></ul>
+        <p class="routing-note scenario-note">출발지에서 기존 시설과 각 후보의 가상 출입구까지 걸리는 시간을 비교해요.</p>
+        <section class="population-impact" aria-labelledby="impactTitle">
+          <h3 id="impactTitle">15분 도달 인구</h3>
+          <dl id="populationImpact" aria-live="polite"></dl>
+          <p id="populationImpactNote" class="routing-note"></p>
+        </section>
+        <section id="candidateEvidence" class="population-impact" aria-labelledby="candidateEvidenceTitle" hidden>
+          <h3 id="candidateEvidenceTitle">후보별 입지 비교</h3>
+          <div id="candidateComparison" aria-live="polite"></div>
+          <p id="candidateEvidenceNote" class="routing-note"></p>
+        </section>
+      </section>
       <p class="data-note">OpenStreetMap, P-실무 시설·출입구 조사와 심평원 의료시설 자료를 사용합니다. 출입구와 기준일은 시설 상세에서 확인할 수 있어요.</p>
     </aside>
 
@@ -104,6 +149,26 @@
       <div class="map-origin"><span aria-hidden="true"></span><strong id="currentStart">신림역 4번 출구</strong></div>
       <p id="mapStatus" class="map-status" role="status" hidden></p>
       <p id="basemapStatus" class="map-status basemap-status" role="status" hidden>배경 지도를 불러올 수 없어 저장된 도로망을 표시합니다.</p>
+      <div class="map-layers">
+        <div class="layer-switch" role="group" aria-label="지도 레이어">
+          <button type="button" id="baseMap" aria-pressed="true">일반 지도</button>
+          <button type="button" id="gridMap" aria-pressed="false" aria-controls="populationLegend"><span class="grid-symbol" aria-hidden="true"></span>격자 지도</button>
+          <button type="button" id="walkMap" aria-pressed="false" aria-controls="walkVolumeLegend"><span class="walk-symbol" aria-hidden="true"></span>보행 통행량</button>
+        </div>
+        <div class="layer-legends">
+          <section id="populationLegend" class="population-legend" aria-label="격자 인구 범례" hidden>
+            <h2>100m 격자 인구</h2>
+            <p>2024년 · 명</p>
+            <ul id="populationScale"></ul>
+          </section>
+          <section id="walkVolumeLegend" class="population-legend walk-legend" aria-label="보행 통행량 범례" hidden>
+            <h2>도로별 보행 통행량</h2>
+            <p id="walkVolumePeriod"></p>
+            <ul id="walkVolumeScale"></ul>
+            <p class="walk-source">통신사 자료 · 도보 추정</p>
+          </section>
+        </div>
+      </div>
       <div class="map-legend" aria-label="보행시간 범례" id="mapLegend">
         <div><i class="seg near"></i><span>5분 이내</span></div>
         <div><i class="seg middle"></i><span>5–10분</span></div>
