@@ -79,6 +79,10 @@ input[type=search]::placeholder { color: #5b6f78; }
 .scenario-form-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 7px; }
 .scenario-demo { padding: 0 2px; border: 0; background: transparent; color: var(--blue); font-size: .79rem; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .controls select { width: 100%; min-height: 38px; padding: 4px 8px; border: 1px solid #b9ccd1; border-radius: 6px; background: #fff; color: var(--ink); font: inherit; font-size: .86rem; }
+.recommendation-controls { display: grid; gap: 5px; margin-top: 8px; }
+.recommendation-controls .go { min-height: 36px; justify-self: start; }
+.recommendation-controls .go:disabled { opacity: .62; cursor: wait; }
+#recommendationStatus { font-weight: 700; color: var(--navy); }
 .scenario-pickers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
 .scenario-pickers button { min-height: 34px; padding: 4px; border: 1px solid #c5d4d8; border-radius: 6px; background: #fff; color: var(--navy); font-size: .81rem; font-weight: 700; }
 .scenario-pickers button[aria-pressed="true"] { border-color: var(--navy); background: var(--navy); color: #fff; }

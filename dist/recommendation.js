@@ -1,0 +1,103 @@
+/* Rank facility-addition scenarios using the simulator's routing and parcel data. */
+(function (root) {
+  'use strict';
+
+  // Preliminary site area filters for this project, in square meters.
+  const MINIMUM_AREA = {
+    'hospital-care': 1000, '병원': 1000, '종합병원': 2400, '요양병원': 950,
+    '치과병원': 650, '한방병원': 750, '정신병원': 900,
+    '도서관': 350, '공원': 650, '시장': 550, '학교': 2300, '유치원': 500,
+    '보육시설': 250, '놀이터': 450, '운동장': 1800, '체육시설': 800,
+    '문화시설': 500, '영화관': 650, '공연장': 700, '자연보호공간': 2500,
+    '백화점': 2500, '쇼핑센터': 1200, '소방시설': 850, '행정기관': 500,
+    '공공시설': 500, '주민공동시설': 300, '복지시설': 350,
+  };
+  const GROUP_AREA = { shopping: 120, health: 200, education: 350, culture: 350, civic: 300 };
+  const OPEN_SPACE = new Set(['공원', '놀이터', '운동장', '자연보호공간']);
+
+  function minimumArea(type, group) {
+    return MINIMUM_AREA[type] ?? GROUP_AREA[group] ?? 300;
+  }
+
+  function fitsParcel(parcel, uses, minArea, type) {
+    if (parcel.landUse !== '대' || parcel.greenbelt || parcel.areaM2 < minArea || !(parcel.roadBoundaryM >= 2)) return false;
+    if (OPEN_SPACE.has(type)) {
+      return !uses.length && parcel.zones.some(zone => /주거|녹지/.test(zone));
+    }
+    return !uses.some(use => /공동주택|단독주택|공장|위험물 저장|발전시설/.test(use))
+      && parcel.zones.some(zone => /주거|상업|준공업/.test(zone));
+  }
+
+  function rankOrder(a, b) {
+    return b.local - a.local || b.district - a.district
+      || (b.walk?.trips ?? -1) - (a.walk?.trips ?? -1)
+      || a.pnu.localeCompare(b.pnu);
+  }
+
+  async function recommend({ routing, gridAccess, baseline, start, points, parcels, buildingUses,
+    nearbyWalk, matchesParcel, type, group, limit, gateDistance, signal }) {
+    const { network, speed, walkingSpeed, origins, rows } = baseline;
+    const search = routing.explore(network, start, speed, limit, walkingSpeed);
+    const localGaps = rows.filter(({ cell, kind }, i) => kind === 'gap' && cell.population > 0
+      && routing.arrive(network, search, origins[i]).seconds <= limit);
+    const localIds = new Set(localGaps.map(({ cell }) => cell.grid_id));
+    const regionalPopulation = localGaps.reduce((sum, { cell }) => sum + cell.population, 0);
+    const minArea = minimumArea(type, group);
+    if (!localIds.size) return { recommendations: [], regionalPopulation, minArea };
+
+    const latitudes = localGaps.map(({ cell }) => cell.point[0]);
+    const longitudes = localGaps.map(({ cell }) => cell.point[1]);
+    const south = Math.min(...latitudes), north = Math.max(...latitudes);
+    const west = Math.min(...longitudes), east = Math.max(...longitudes);
+    const maxDistance = Math.max(speed, walkingSpeed) * limit + 100;
+    const ranking = [];
+    let checked = 0;
+    let deadline = performance.now() + 25;
+    for (const [pnu, lat, lng] of points) {
+      if (performance.now() >= deadline) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        deadline = performance.now() + 25;
+      }
+      signal?.throwIfAborted();
+      const parcel = parcels.get(pnu);
+      const uses = buildingUses[pnu] ?? [];
+      if (!parcel || !fitsParcel(parcel, uses, minArea, type)) continue;
+      const point = [lat, lng];
+      const near = [Math.max(south, Math.min(north, lat)), Math.max(west, Math.min(east, lng))];
+      if (routing.meters(point, near) > maxDistance) continue;
+      const entrance = routing.snap(network, point, gateDistance);
+      if (!entrance) continue;
+      checked++;
+      const { benefit, highlighted } = gridAccess.addFacility(baseline, entrance);
+      const local = highlighted.reduce((sum, { cell }) => sum + (localIds.has(cell.grid_id) ? cell.population : 0), 0);
+      if (!local) continue;
+      const walk = nearbyWalk(point)?.reduce((best, link) => (
+        !best || link.trips > best.trips || (link.trips === best.trips && link.distanceM < best.distanceM) ? link : best
+      ), null);
+      const footprint = highlighted.map(({ cell }) => cell.grid_id).join(',');
+      ranking.push({ pnu, name: parcel.address, point, local, district: benefit.newlyCovered, walk: walk ?? null, footprint });
+    }
+    ranking.sort(rankOrder);
+    let first;
+    let second;
+    let sameCoverage;
+    for (const candidate of ranking) {
+      if (first && candidate.footprint === first.footprint) {
+        if (!sameCoverage && matchesParcel(candidate)) sameCoverage = candidate;
+        continue;
+      }
+      if (!matchesParcel(candidate)) continue;
+      if (first) {
+        second = candidate;
+        break;
+      }
+      first = candidate;
+    }
+    const recommendations = [first, second ?? sameCoverage].filter(Boolean).map(({ footprint, ...candidate }) => candidate);
+    return { recommendations, regionalPopulation, minArea, checked };
+  }
+
+  const api = { recommend, minimumArea };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.FacilityRecommendation = api;
+})(globalThis);

@@ -3,6 +3,7 @@
 const data = window.GWANAK_DATA;
 const populationData = window.GWANAK_POPULATION;
 const walkVolume = window.GWANAK_WALK_VOLUME;
+const recommendationData = window.GWANAK_RECOMMENDATION_DATA;
 const candidateData = window.CandidateEvidence.create(walkVolume);
 const routing = window.WalkRouting;
 const byId = id => document.getElementById(id);
@@ -1002,19 +1003,132 @@ for (const button of effectButtons) {
 
 let parcelState = 'unloaded';
 let latestBenefits;
+let parcelLoad;
+let recommendationParcels;
+let recommendationRun;
+let recommendationReport;
+let recommendationContext;
 
 function loadParcels() {
+  if (parcelLoad) return parcelLoad;
   parcelState = 'loading';
-  const script = document.createElement('script');
-  script.src = 'parcel-data.js';
-  function finish() {
-    parcelState = Array.isArray(window.GWANAK_PARCELS) ? 'ready' : 'unavailable';
-    if (parcelState === 'ready') candidateData.setParcels(window.GWANAK_PARCELS);
-    if (state.mode === 'scenario') renderCandidateComparison(latestBenefits);
+  parcelLoad = new Promise(resolve => {
+    const script = document.createElement('script');
+    script.src = 'parcel-data.js';
+    function finish() {
+      const parcels = window.GWANAK_PARCELS;
+      const ready = Array.isArray(parcels);
+      parcelState = ready ? 'ready' : 'unavailable';
+      if (ready) candidateData.setParcels(parcels);
+      if (state.mode === 'scenario' && latestBenefits) renderCandidateComparison(latestBenefits);
+      resolve(ready ? parcels : null);
+    }
+    script.addEventListener('load', finish, { once: true });
+    script.addEventListener('error', finish, { once: true });
+    document.head.append(script);
+  });
+  return parcelLoad;
+}
+
+function recommendationKey() {
+  return JSON.stringify([scenario.origin?.point, scenario.type, scenario.one?.point, scenario.two?.point,
+    state.transport, state.speeds.foot, state.speeds.bicycle, state.avoidStairs]);
+}
+
+function showRecommendationStatus(text) {
+  const status = byId('recommendationStatus');
+  status.textContent = text;
+  status.hidden = !text;
+}
+
+function clearRecommendation() {
+  recommendationRun?.abort();
+  recommendationRun = null;
+  recommendationReport = null;
+  recommendationContext = null;
+  byId('recommendCandidates').disabled = false;
+  showRecommendationStatus('');
+}
+
+function clearSuggestedCandidates() {
+  const slots = ['one', 'two'].filter(slot => scenario[slot] && !scenario[slot].fromMap);
+  for (const slot of slots) scenario[slot] = null;
+  return slots.length > 0;
+}
+
+async function recommendCandidates() {
+  clearRecommendation();
+  if (clearSuggestedCandidates()) renderScenario();
+  const place = matchInput('scenarioOrigin');
+  if (!place) {
+    showRecommendationStatus('지도에서 검토할 지역을 찍거나 시설명·주소를 검색해 주세요.');
+    return;
   }
-  script.addEventListener('load', finish, { once: true });
-  script.addEventListener('error', finish, { once: true });
-  document.head.append(script);
+  if (place !== scenario.origin) selectPlace('scenarioOrigin', place, false);
+  const model = activeRouting();
+  const start = model.bounds.contains(place.point) && startFor(model.network, model.access, place);
+  if (!start) {
+    showRecommendationStatus('검토할 지점을 현재 도로망에 연결할 수 없어요.');
+    return;
+  }
+  if (!populationData || !recommendationData || !window.FacilityRecommendation) {
+    showRecommendationStatus('후보 추천에 필요한 격자 또는 부지 자료를 불러오지 못했어요.');
+    return;
+  }
+  const existing = facilitiesOfType(model.access, scenario.type).filter(([, entrances]) => entrances.length);
+  if (!existing.length) {
+    showRecommendationStatus('이 시설 유형은 도로망에 연결된 기존 시설 자료가 없어 추천을 계산할 수 없어요.');
+    return;
+  }
+  recommendationContext = recommendationKey();
+  const run = new AbortController();
+  recommendationRun = run;
+  byId('recommendCandidates').disabled = true;
+  showRecommendationStatus('검토 지역의 사각지대와 후보 필지를 비교하는 중이에요.');
+  try {
+    const parcels = await loadParcels();
+    run.signal.throwIfAborted();
+    if (!parcels) {
+      showRecommendationStatus('필지 자료를 불러오지 못했어요.');
+      return;
+    }
+    recommendationParcels ??= new Map(parcels.map(parcel => [parcel.pnu, parcel]));
+    const type = scenario.type;
+    const baseline = gridBaseline(model, type, existing.flatMap(([, entrances]) => entrances));
+    const result = await window.FacilityRecommendation.recommend({
+      routing, gridAccess, baseline, start, type, group: existing[0][0].group,
+      ...recommendationData, parcels: recommendationParcels, nearbyWalk: candidateData.nearbyWalk,
+      matchesParcel: ({ point, pnu }) => candidateData.compare(point).parcel.pnu === pnu,
+      limit: MAX_TIME, gateDistance: GATE_SNAP_M, signal: run.signal,
+    });
+    run.signal.throwIfAborted();
+    const { recommendations, regionalPopulation, minArea } = result;
+    if (!recommendations.length) {
+      showRecommendationStatus(regionalPopulation
+        ? '검토 지역에서 부지 기준과 신규 수혜 인구 조건을 함께 충족하는 후보를 찾지 못했어요.'
+        : '검색 지점의 15분 검토 지역에서 수록 인구가 있는 사각지대를 찾지 못했어요.');
+      return;
+    }
+    const [one, two] = recommendations;
+    scenario.one = { name: one.name, point: one.point };
+    scenario.two = two ? { name: two.name, point: two.point } : null;
+    scenario.effect = 'both';
+    recommendationReport = { one, two, regionalPopulation, minArea };
+    recommendationContext = recommendationKey();
+    setScenarioTarget('one');
+    renderScenario(true);
+    showRecommendationStatus('자동 추천 ' + recommendations.length + '곳 · 검토 지역 사각지대 인구 '
+      + people(regionalPopulation) + ' · 대지 ' + minArea.toLocaleString('ko-KR') + '㎡ 이상 검토');
+  } catch (error) {
+    if (run.signal.aborted) return;
+    console.error(error);
+    showRecommendationStatus('후보를 계산하는 중 문제가 생겼어요. 후보 추천을 다시 눌러 주세요.');
+  } finally {
+    if (recommendationRun === run) {
+      recommendationRun = null;
+      byId('recommendCandidates').disabled = false;
+    }
+  }
 }
 
 function renderCandidateComparison(benefits) {
@@ -1026,7 +1140,7 @@ function renderCandidateComparison(benefits) {
   target.replaceChildren();
   scenario.comparison = slots.map(slot => ({
     slot, point: scenario[slot].point, population: benefits.get(slot) ?? null,
-    ...candidateData.compare(scenario[slot].point),
+    recommendation: recommendationReport?.[slot] ?? null, ...candidateData.compare(scenario[slot].point),
   }));
   if (!slots.length) return;
   if (parcelState === 'unloaded') loadParcels();
@@ -1073,7 +1187,13 @@ function renderCandidateComparison(benefits) {
       return site.roadBoundaryM > 0 ? '약 ' + number(site.roadBoundaryM) + 'm 인접' : '인접 경계 미확인';
     })],
     ['개발제한구역', ({ parcel }) => parcelValue(parcel, site => site.greenbelt ? '중첩 있음' : '중첩 없음')],
+    ['건축물대장 주용도', ({ parcel }) => parcelValue(parcel, site =>
+      recommendationData?.buildingUses[site.pnu]?.join(', ') || '추가 확인 필요')],
   ];
+  if (recommendationReport) {
+    rows.unshift(['검토 지역 신규 도달', ({ recommendation }) =>
+      recommendation ? '+' + people(recommendation.local) : '산출 불가']);
+  }
   for (const [label, getValue] of rows) {
     const row = body.insertRow();
     header(row, label, 'row');
@@ -1087,7 +1207,10 @@ function renderCandidateComparison(benefits) {
   target.append(table);
   byId('candidateEvidenceNote').textContent =
     '통행량은 후보에서 직선 100m 이내 도로 중 가장 통행이 많았던 한 구간의 도보 추정 건수예요'
-    + (walkVolume ? ' (' + walkPeriod() + ')' : '') + '. 부지 정보는 지적도와 서울시 도시계획 자료 기준이며, 실제 건립 가능 여부는 별도 확인이 필요해요.';
+    + (walkVolume ? ' (' + walkPeriod() + ')' : '')
+    + '. 부지 정보는 지적도, 도시계획, 건축물대장 기준이에요.'
+    + (recommendationReport ? ' 추천은 프로젝트의 면적·용도지역 기준을 적용한 결과예요.' : '')
+    + ' 기존 건물 활용, 차량 진입, 부지 확보 및 건립 가능 여부는 추가 확인이 필요해요.';
 }
 
 function scenarioRow(slot, detail, result) {
@@ -1113,6 +1236,7 @@ function drawScenarioPath(slot, result) {
 }
 
 function renderScenario(fit = false) {
+  if (recommendationContext && recommendationContext !== recommendationKey()) clearRecommendation();
   clearMapOverlays();
   const list = byId('scenarioResults');
   list.replaceChildren();
@@ -1198,6 +1322,7 @@ function renderMode() {
 }
 
 function setMode(mode, render = true) {
+  if (mode !== 'scenario' && recommendationRun) clearRecommendation();
   if (state.mode !== mode && analysisByGrid.size) showGridAnalysis();
   state.mode = mode;
   const isReach = mode === 'reach';
@@ -1329,6 +1454,8 @@ for (const { group, label } of facilityFilters) {
   coverageType.append(options.cloneNode(true));
 }
 scenarioType.addEventListener('change', () => {
+  clearRecommendation();
+  clearSuggestedCandidates();
   scenario.type = scenarioType.value;
   renderScenario();
 });
@@ -1355,6 +1482,7 @@ byId('scenarioForm').addEventListener('submit', event => {
   if (origin) selectPlace('scenarioOrigin', origin);
   else message('수록된 장소를 검색하거나 지도에서 출발지를 직접 선택해 주세요.');
 });
+byId('recommendCandidates').addEventListener('click', recommendCandidates);
 byId('scenarioDemo').addEventListener('click', () => {
   const origin = searchPlaces.find(entry => entry.facility?.id === 'osm-node-4881890753');
   if (!origin) {
