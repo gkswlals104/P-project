@@ -58,7 +58,16 @@ CLASSES = {
     "chemist": ("shopping", "생활용품점"),
     "laundry": ("shopping", "세탁소"),
 }
-EXCEL_CLASSES = {"도서관": ("culture", "도서관"), "공원": ("culture", "공원"), "시장": ("shopping", "시장")}
+EXCEL_CLASSES = {
+    "도서관": ("culture", "도서관"), "공원": ("culture", "공원"), "시장": ("shopping", "시장"),
+    # 2026-12-03 추가: 학습시설·문화시설·생활체육시설·행정복지·교육보육·장보기(마트/편의점/식료품점) 통합
+    "학원": ("education", "학원"), "교습소": ("education", "교습소"), "평생교육시설": ("education", "평생교육시설"),
+    "문화시설": ("culture", "문화시설"), "생활체육시설": ("culture", "체육시설"),
+    "주민센터": ("civic", "주민센터"), "복지관": ("civic", "복지시설"),
+    "경로당": ("civic", "경로당"), "돌봄시설": ("education", "돌봄시설"),
+    "어린이집": ("education", "보육시설"), "유치원": ("education", "유치원"), "학교": ("education", "학교"),
+    "마트·슈퍼": ("shopping", "마트"), "편의점": ("shopping", "편의점"), "식료품점": ("shopping", "식료품점"),
+}
 BBOX = [126.878, 37.418, 127.010, 37.513]
 BIKE_BBOX = [126.854, 37.401, 127.033, 37.529]
 BIKE_ROADS = LARGER_WAYS | {"cycleway", "living_street", "residential", "unclassified", "road", "service", "track"}
