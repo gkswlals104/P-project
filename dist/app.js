@@ -1496,7 +1496,7 @@ byId('scenarioForm').addEventListener('submit', event => {
 });
 byId('recommendCandidates').addEventListener('click', recommendCandidates);
 byId('scenarioDemo').addEventListener('click', () => {
-  const origin = searchPlaces.find(entry => entry.facility?.id === 'osm-node-4881890753');
+  const origin = searchPlaces.find(entry => entry.facility?.id === 'DONG-D3200163' || entry.facility?.id === 'osm-node-4881890753');
   if (!origin) {
     message('난향동 예시에 필요한 출발지 데이터를 찾을 수 없어요.');
     return;

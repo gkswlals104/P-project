@@ -353,6 +353,177 @@ def road_address(address):
     return match.groups() if match else None
 
 
+# Alternate source labels for the same kind of destination. A matching name is
+# still required, so a park and its separately named playground stay separate.
+POI_TYPE_EQUIVALENTS = {
+    "주민센터": "행정기관",
+    "운동시설": "생활체육", "운동장": "생활체육", "체육시설": "생활체육",
+    "공연장": "공연·문화", "문화시설": "공연·문화",
+    "공원": "공원·놀이터", "놀이터": "공원·놀이터",
+    "시장": "시장·쇼핑센터", "쇼핑센터": "시장·쇼핑센터",
+    "보육시설": "보육·유치원", "유치원": "보육·유치원",
+    "의원·클리닉": "의원", "병원": "병원급", "종합병원": "병원급",
+    "치과": "치과 진료", "치과의원": "치과 진료", "치과병원": "치과 진료",
+    "제과점": "음식·카페", "카페": "음식·카페", "음식점": "음식·카페",
+}
+POI_CHAINS = re.compile(r"^(?:서울관악지역자활센터)?(지에스gs25|지에스25|gs25gs|gs25|씨유|cu|세븐일레븐|이마트24)")
+POI_CHAIN_NAMES = {
+    "지에스gs25": "gs25", "지에스25": "gs25", "gs25gs": "gs25", "씨유": "cu",
+}
+POI_GENERIC_NAMES = {normalized_name(kind) for _, kind in {*CLASSES.values(), *EXCEL_CLASSES.values()}}
+POI_LARGE_TYPES = {"학교", "유치원", "도서관", "공원", "체육시설", "운동장", "종합병원", "병원", "치과병원"}
+# Names or type labels differ in these reviewed records. Each pair represents
+# one named site, based on its street address and location or institutional name.
+POI_REVIEWED_PAIRS = {
+    ("CCC-11620000006", "osm-way-468609672"),  # 새빛어린이집
+    ("WEL-B1118", "osm-way-1151169305"),  # 상도지역아동복지센터
+    ("SHP-MA010120220801286513", "HIRA-A1CED85541B23714"),  # 관악성모의원
+    ("SHP-MA0101202307A0076313", "HIRA-C7D44EB1763C6498"),  # 서울영천손한의원
+    ("SHP-MA010120220800973328", "osm-node-13784485818"),  # 그린수퍼
+    ("HIRA-E6887166F4F7FCEA", "osm-way-469066776"),  # 정내과의원
+    ("HIRA-0A978AA8C69EFF49", "osm-way-496108940"),  # 금천구보건소
+    ("HIRA-C0BFAB8E3CDE6F7B", "osm-node-12466360097"),  # 방배보건지소
+    ("HIRA-0911E80D1E45D96D", "osm-node-2104058788"),  # 방배제일병원
+    ("HIRA-21E6AEF63FCEE102", "osm-way-439687813"),  # 관악서울대학교치과병원
+    ("WEL-K1232", "CARE-KC201201"),  # 금천구 1호점 우리동네키움센터
+    ("WEL-C0609727700", "WEL-C0609706618"),  # 상도1동 우리동네키움센터
+    ("CARE-SC211002", "WEL-K1907"),  # 방배동 초등키움센터
+    ("CARE-SC260901", "WEL-C0609777832"),  # 방배2동 초등키움센터
+    ("CARE-GR210301", "WEL-K1318"),  # 구로파랑새나눔터 지역아동센터
+    ("osm-node-368808590", "osm-node-368808597"),  # 우리들방사선과의원
+    ("osm-node-5585735223", "osm-node-13805209954"),  # 한전아트센터
+    ("osm-node-5271477923", "osm-node-12076553069"),  # 까사마야
+}
+POI_REVIEWED_KEYS = defaultdict(set)
+for first_id, second_id in POI_REVIEWED_PAIRS:
+    POI_REVIEWED_KEYS[first_id].add(second_id)
+    POI_REVIEWED_KEYS[second_id].add(first_id)
+
+
+def poi_identity(facility):
+    name = normalized_name(facility["name"])
+    group = facility["group"]
+    kind = POI_TYPE_EQUIVALENTS.get(facility["type"], facility["type"])
+    chain = POI_CHAINS.match(name) if group == "shopping" and kind in {"편의점", "마트"} else None
+    if chain:
+        brand = POI_CHAIN_NAMES.get(chain[1], chain[1])
+        branch = name[chain.end():].removesuffix("지점").removesuffix("점")
+        return ("chain", brand, branch)
+    if name in POI_GENERIC_NAMES or len(name) < 2:
+        return None
+    return (group, kind, name.replace("행정복지센터", "주민센터") if kind == "행정기관" else name)
+
+
+def same_poi(first, second, first_key, second_key):
+    if first["id"] == second["id"] or second["id"] in POI_REVIEWED_KEYS.get(first["id"], ()):
+        return True
+    first_addr, second_addr = (facility.get("address") or "" for facility in (first, second))
+    a, b = (road_address(value.replace("강남대대로", "강남대로")) for value in (first_addr, second_addr))
+    if a and b and a != b:
+        return False
+    same_address = bool(a and a == b)
+    if same_address:
+        for pattern in (r"(?:지하\s*|지\s*)?\d+\s*층", r"\d+\s*호(?!점)"):
+            left, right = (set(re.findall(pattern, value.replace(" ", ""))) for value in (first_addr, second_addr))
+            if left and right and left.isdisjoint(right):
+                return False
+    lat, lon = first["point"]
+    other_lat, other_lon = second["point"]
+    distance = GEOD.inv(lon, lat, other_lon, other_lat)[2]
+    if first_key and second_key and first_key[0] == second_key[0] == "chain":
+        if first_key[1] != second_key[1]:
+            return False
+        branches = (first_key[2], second_key[2])
+        if all(branches):
+            return branches[0] == branches[1] and distance <= (55 if same_address else 15)
+        return same_address and distance <= (15 if any(branches) else 8)
+    if first_key is None or first_key != second_key:
+        return False
+    large = first["type"] in POI_LARGE_TYPES or second["type"] in POI_LARGE_TYPES
+    if large and (same_address or first["source"] != second["source"]):
+        return distance <= 180
+    return distance <= (45 if same_address else 35 if large or first["source"] != second["source"] else 16)
+
+
+def poi_priority(facility, key):
+    recorded_gates = "accessRecords" in facility or facility["entrances"] != [facility["point"]]
+    brand_only = bool(key and key[0] == "chain" and not key[2])
+    return (
+        not recorded_gates, not facility["id"].startswith("HIRA-"), facility["source"] == "OpenStreetMap",
+        facility["type"] == "마트", brand_only, facility["id"].startswith(("osm-way-", "osm-relation-")),
+    )
+
+
+def merge_poi(primary, alternatives):
+    result = primary.copy()
+    aliases = list(dict.fromkeys(
+        name for facility in (primary, *alternatives)
+        for name in [facility["name"], *facility.get("aliases", [])] if name != primary["name"]
+    ))
+    if aliases:
+        result["aliases"] = aliases
+    # HIRA lists the shared campus address for this hospital. Use the mapped
+    # building location when the retained entrance is still that fallback point.
+    building = next((facility for facility in alternatives if facility["id"] == "osm-way-439687813"), None)
+    if (primary["id"] == "HIRA-21E6AEF63FCEE102" and building
+            and "accessRecords" not in primary and primary["entrances"] == [primary["point"]]):
+        result["point"] = building["point"]
+        result["entrances"] = building["entrances"]
+        result["detail"] = building["detail"]
+    records = list(primary.get("accessRecords", ()))
+    entrances = list(result["entrances"])
+    for facility in alternatives:
+        for record in facility.get("accessRecords", ()):
+            if record not in records:
+                records.append(record)
+        # Appending a representative marker would turn it into an invented gate.
+        if entrances and facility["entrances"] != [facility["point"]]:
+            for point in facility["entrances"]:
+                if point not in entrances:
+                    entrances.append(point)
+    if records:
+        result["accessRecords"] = records
+    result["entrances"] = entrances
+    return result
+
+
+def deduplicate_facilities(data):
+    facilities = [*data["facilities"], *data["bicycle"]["facilities"]]
+    walk_count = len(data["facilities"])
+    keys = [poi_identity(facility) for facility in facilities]
+    buckets = defaultdict(list)
+    clusters = []
+    for index in sorted(range(len(facilities)), key=lambda index: poi_priority(facilities[index], keys[index])):
+        facility, key = facilities[index], keys[index]
+        identity = ("id", facility["id"])
+        chain_address = None
+        options = [*buckets[identity], *buckets.get(key, ())]
+        if key and key[0] == "chain":
+            address = road_address((facility.get("address") or "").replace("강남대대로", "강남대로"))
+            if address:
+                chain_address = ("chain-address", key[1], address)
+                options.extend(buckets[chain_address])
+        for other_id in POI_REVIEWED_KEYS.get(facility["id"], ()):
+            options.extend(buckets[("id", other_id)])
+        cluster = next((group for group in options if all(
+            same_poi(facility, facilities[other], key, keys[other]) for other in group
+        )), None)
+        if cluster is None:
+            cluster = []
+            clusters.append(cluster)
+        cluster.append(index)
+        for bucket in (identity, key, chain_address):
+            if bucket is not None and cluster not in buckets[bucket]:
+                buckets[bucket].append(cluster)
+
+    walking, bicycle = [], []
+    for cluster in sorted(clusters, key=min):
+        primary, *alternatives = (facilities[index] for index in cluster)
+        facility = merge_poi(primary, alternatives) if alternatives else primary
+        (walking if min(cluster) < walk_count else bicycle).append(facility)
+    data["facilities"], data["bicycle"]["facilities"] = walking, bicycle
+
+
 def read_survey(file):
     survey = {}
     if file is None:
@@ -513,6 +684,7 @@ def main():
             "facilities": [*extra_medical, *more_facilities], "addresses": more_addresses, "labels": more_labels,
         },
     }
+    deduplicate_facilities(result)
     output = ROOT / "dist" / "map-data.js"
     output.write_text("window.GWANAK_DATA = " + json.dumps(result, ensure_ascii=False, separators=(",", ":")) + ";\n")
     print(len(coords), "nodes,", len(edges), "segments,", len(addresses), "address references")
