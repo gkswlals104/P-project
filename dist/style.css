@@ -20,7 +20,7 @@ button, input { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, input:focus-visible, .leaflet-container:focus-visible { outline: 3px solid #208995; outline-offset: 2px; }
 .top { height: var(--header-height); display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 0 25px; border-bottom: 1px solid var(--border); background: #fff; position: relative; z-index: 500; }
-.identity { display: flex; align-items: center; gap: 12px; }
+.identity { display: flex; align-items: center; gap: 12px; cursor: pointer; }
 .identity h1 { font-size: 1.35rem; margin: 0; font-weight: 750; letter-spacing: -.055em; white-space: nowrap; }
 .identity em { color: var(--green); font-style: normal; }
 .brand-mark { position: relative; display: inline-block; width: 34px; height: 34px; border-radius: 9px; background: var(--navy); }

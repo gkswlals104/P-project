@@ -590,7 +590,7 @@ for (const entry of searchPlaces) {
 const state = {
   mode: 'reach', transport: 'foot', speeds: { foot: 1.4, bicycle: 11.35 }, group: 'all',
   avoidStairs: false, coverageType: HOSPITAL_CARE_LABEL, coverageGrid: null,
-  reach: searchPlaces[0], found: [],
+  reach: null, found: [],
 };
 const scenario = {
   origin: null, one: null, two: null, type: DEFAULT_SCENARIO_TYPE, target: 'one', effect: 'both',
@@ -737,7 +737,7 @@ function showFacilities() {
   const matched = state.found.filter(r => state.group === 'all' || r.facility.group === state.group);
   byId('facilityCount').textContent = matched.length.toLocaleString('ko-KR') + '곳';
   if (!matched.length) {
-    list.append(textNode('li', '이 조건으로 도달 가능한 수록 시설이 없어요.', 'empty'));
+    list.append(textNode('li', state.reach ? '이 조건으로 도달 가능한 수록 시설이 없어요.' : '출발 위치를 검색하거나 지도를 클릭해 보세요.', 'empty'));
     return;
   }
   const fragment = document.createDocumentFragment();
@@ -779,6 +779,12 @@ function edgeWarning(point, profile, speed) {
 function renderReach() {
   clearMapOverlays();
   state.found = [];
+  if (!state.reach) {
+    byId('currentStart').textContent = '출발지 선택';
+    message('출발 위치를 검색하거나 지도를 클릭해 주세요.');
+    showFacilities();
+    return;
+  }
   byId('currentStart').textContent = state.reach.name;
   const marker = endMarker(state.reach);
   const { profile, network, access, bounds, speed, walkingSpeed } = activeRouting();
@@ -1331,6 +1337,11 @@ function renderScenario(fit = false) {
   const list = byId('scenarioResults');
   list.replaceChildren();
   byId('scenarioClear').hidden = !scenario.one && !scenario.two;
+  if (!scenario.origin) {
+    byId('currentStart').textContent = '출발지 선택';
+    list.append(textNode('li', '출발지를 먼저 검색하거나 지도를 클릭해 주세요.', 'scenario-empty'));
+    return;
+  }
   byId('currentStart').textContent = scenario.origin.name;
   const model = activeRouting();
   const { profile, network, access, bounds, speed, walkingSpeed } = model;
@@ -1429,7 +1440,7 @@ function setMode(mode) {
   map.getContainer().setAttribute('aria-label', mode === 'coverage'
     ? '15분 접근성을 확인할 격자를 선택하는 지도'
     : '출발 지점을 선택할 수 있는 지도');
-  if (isScenario && !scenario.origin) {
+  if (isScenario && !scenario.origin && state.reach) {
     selectPlace('scenarioOrigin', state.reach, false);
     return;
   }
@@ -1678,9 +1689,15 @@ map.on('click', event => {
   selectPlace('placeSearch', { name: label, point, fromMap: true }, false);
 });
 map.on('zoomend', () => pins.eachLayer(marker => marker.setRadius(pinRadius())));
-byId('placeSearch').value = state.reach.name;
-selections.placeSearch = { text: state.reach.name, entry: state.reach };
-map.setView(data.start, 15);
+if (state.reach) {
+  byId('placeSearch').value = state.reach.name;
+  selections.placeSearch = { text: state.reach.name, entry: state.reach };
+}
+wholeDistrict();
+byId('homeLink').addEventListener('click', () => location.reload());
+byId('homeLink').addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); location.reload(); }
+});
 const setGridVisible = installPopulationSwitch();
 const setWalkVisible = installWalkSwitch();
 const mapContainer = map.getContainer();
