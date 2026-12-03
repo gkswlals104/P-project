@@ -2,6 +2,7 @@
 
 const data = window.GWANAK_DATA;
 const populationData = window.GWANAK_POPULATION;
+const walkGridApproaches = window.GWANAK_GRID_WALK_ACCESS;
 const walkVolume = window.GWANAK_WALK_VOLUME;
 const recommendationData = window.GWANAK_RECOMMENDATION_DATA;
 const candidateData = window.CandidateEvidence.create(walkVolume);
@@ -587,7 +588,9 @@ function activeRouting() {
     facility, facility.entrances.map(point => routing.snap(network, point, GATE_SNAP_M)).filter(Boolean),
   ]));
   const speed = bicycle ? state.speeds.bicycle / 3.6 : state.speeds.foot;
-  return { profile, network, access, bounds, speed, walkingSpeed: bicycle ? Math.min(state.speeds.foot, speed) : speed };
+  const residentialApproaches = bicycle || state.avoidStairs ? undefined : walkGridApproaches;
+  return { profile, network, access, bounds, speed, residentialApproaches,
+    walkingSpeed: bicycle ? Math.min(state.speeds.foot, speed) : speed };
 }
 function howLong(seconds) {
   return seconds < 60 ? '1분 미만' : Math.round(seconds / 60) + '분';
@@ -869,10 +872,18 @@ function renderCoverageProfile(emptyMessage) {
     return;
   }
 
-  const { cell, kind, position } = row;
-  coverageOutline = L.polygon(cell.ring, {
-    renderer: analysisRenderer, color: '#123e73', weight: 4, fill: false, interactive: false,
-  }).addTo(analysisLayer);
+  const { cell, kind, position, residentialApproach } = row;
+  coverageOutline = L.layerGroup([
+    L.polygon(cell.ring, { renderer: analysisRenderer, color: '#123e73', weight: 4, fill: false, interactive: false }),
+  ]).addTo(analysisLayer);
+  const accessNote = byId('coverageResidentialApproach');
+  accessNote.hidden = !residentialApproach;
+  if (residentialApproach) {
+    L.polyline(residentialApproach.path, {
+      renderer: analysisRenderer, color: '#123e73', weight: 4, dashArray: '5 5', interactive: false,
+    }).addTo(coverageOutline);
+    byId('coverageApproachLength').textContent = Math.round(residentialApproach.distanceM).toLocaleString('ko-KR') + 'm';
+  }
   byId('coveragePopulation').textContent = '격자 인구 ' + people(cell.population);
   byId('coverageGridId').textContent = cell.grid_id;
   byId('coverageSelectedType').textContent = state.coverageType;
@@ -885,9 +896,14 @@ function renderCoverageProfile(emptyMessage) {
     return { label: category.label, value };
   });
   renderRadar(axes);
-  byId('coverageExplanation').textContent = kind === 'unlinked'
-    ? '이 격자는 도로망에 연결되지 않아 접근성 점수를 계산할 수 없어요.'
-    : '분야마다 대표 서비스 3종 중 15분 안에 닿는 비율을 점수로 표시해요. 2종에 닿으면 67점이에요. —는 자료 부족이에요.';
+  const explanation = byId('coverageExplanation');
+  if (kind === 'unlinked') {
+    explanation.textContent = state.transport === 'foot' && state.avoidStairs && walkGridApproaches?.[cell.grid_id]
+      ? '보완한 연결 경로의 계단 유무가 확인되지 않아 이 설정에서는 점수를 계산할 수 없어요.'
+      : '이 격자는 도로망에 연결되지 않아 접근성 점수를 계산할 수 없어요.';
+  } else {
+    explanation.textContent = '분야마다 대표 서비스 3종 중 15분 안에 닿는 비율을 점수로 표시해요. 2종에 닿으면 67점이에요. —는 자료 부족이에요.';
+  }
   const { group } = COVERAGE_MAP_TYPES.get(state.coverageType);
   const category = COVERAGE_CATEGORIES.find(item => item.id === group);
   byId('coverageServiceTitle').textContent = category.label + ' 점수 구성';

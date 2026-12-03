@@ -8,9 +8,17 @@
     let cachedBaseline;
     let coverageCache;
 
-    function originsFor(network) {
+    function originsFor({ network, residentialApproaches }) {
       if (!originCache.has(network)) {
-        originCache.set(network, cells.map(({ point }) => routing.snap(network, point, snapDistance)));
+        const origins = cells.map(({ grid_id, point, population }) => {
+          const origin = routing.snap(network, point, snapDistance);
+          const approach = residentialApproaches?.[grid_id];
+          if (origin || !approach || !(population > 0)) return origin;
+          const join = routing.snap(network, approach.path.at(-1), 1);
+          // Charge the mapped approach leg before entering the main road network.
+          return join && { ...join, distance: approach.distanceM + join.distance, residentialApproach: approach };
+        });
+        originCache.set(network, origins);
       }
       return originCache.get(network);
     }
@@ -21,7 +29,7 @@
           && cachedBaseline.walkingSpeed === walkingSpeed && cachedBaseline.type === type) {
         return cachedBaseline;
       }
-      const origins = originsFor(network);
+      const origins = originsFor(model);
       const arrivals = routing.timesToDestinations(network, entrances, origins, speed, Infinity, walkingSpeed);
       const totals = {
         reached: { grids: 0, population: 0 },
@@ -43,7 +51,7 @@
       const { network, access, speed, walkingSpeed } = model;
       const { id, group = id } = category;
       if (coverageCache?.network !== network || coverageCache.speed !== speed || coverageCache.walkingSpeed !== walkingSpeed) {
-        const allOrigins = originsFor(network);
+        const allOrigins = originsFor(model);
         const origins = residentIndices.map(index => allOrigins[index]);
         coverageCache = { network, speed, walkingSpeed, origins, categories: new Map(), serviceTimes: new Map() };
       }
@@ -75,7 +83,8 @@
         else if (reached === services.length) kind = 'reached';
         else if (reached > 0) kind = 'partial';
         const seconds = services.length === 1 ? services[0].times?.[position] : undefined;
-        rows.set(cell.grid_id, { cell, kind, reached, position, seconds });
+        rows.set(cell.grid_id, { cell, kind, reached, position, seconds,
+          residentialApproach: origins[position]?.residentialApproach });
       }
       const result = { rows, services };
       categories.set(id, result);
