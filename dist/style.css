@@ -100,9 +100,13 @@ input[type=search]::placeholder { color: #5b6f78; }
 .scenario-note { margin-top: 9px; }
 .population-impact { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
 .population-impact h3 { margin: 0 0 6px; font-size: .95rem; }
-.population-impact dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 10px; margin: 0 0 8px; font-size: .85rem; }
-.population-impact dd { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; margin: 0; font-variant-numeric: tabular-nums; }
-.population-increase { color: #494483; font-weight: 750; }
+.population-impact dl { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 7px 10px; margin: 0 0 8px; font-size: .85rem; }
+.population-impact dl:has(.population-increase) { grid-template-columns: minmax(0, 1fr) repeat(2, max-content); }
+.population-impact dd { display: grid; grid-column: 2 / -1; grid-template-columns: subgrid; justify-items: end; align-items: baseline; margin: 0; }
+.population-figure { font-size: .85rem; font-weight: 700; line-height: 1.35; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.population-digits { font-family: ui-monospace, Menlo, Consolas, monospace; }
+.population-increase { color: #494483; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+.population-unavailable { grid-column: 1 / -1; }
 .effect-switch { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 8px 0; }
 .effect-switch button[aria-pressed="true"] { color: #453400; border-color: #ac8629; background: #fff2bd; }
 .effect-switch button[data-scenario-effect="two"][aria-pressed="true"] { color: #6d2b08; border-color: #b85c24; background: #ffdec9; }
@@ -135,6 +139,7 @@ input[type=search]::placeholder { color: #5b6f78; }
 .candidate-table th, .candidate-table td { padding: 7px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .candidate-table thead { background: var(--surface); }
 .candidate-table th:first-child { width: 34%; color: var(--muted); }
+.candidate-table td:has(.population-figure) { text-align: right; }
 .candidate-table td small { display: block; margin-top: 2px; color: var(--muted); line-height: 1.35; }
 .bike-note { color: var(--muted); font-size: .78rem; line-height: 1.45; margin: 8px 0 0; }
 .mode-form, .scenario-origin-field { position: relative; }

@@ -11,8 +11,10 @@
     '문화시설': 500, '영화관': 650, '공연장': 700, '자연보호공간': 2500,
     '백화점': 2500, '쇼핑센터': 1200, '소방시설': 850, '행정기관': 500,
     '공공시설': 500, '주민공동시설': 300, '복지시설': 350,
+    '어린이집·유치원': 250, '생활체육': 800, '주민센터·행정기관': 300,
   };
   const GROUP_AREA = { shopping: 120, health: 200, education: 350, culture: 350, civic: 300 };
+  const PREFERRED_SEPARATION_M = 250;
   const OPEN_SPACE = new Set(['공원', '놀이터', '운동장', '자연보호공간']);
 
   function minimumArea(type, group) {
@@ -69,32 +71,42 @@
       if (!entrance) continue;
       checked++;
       const { benefit, highlighted } = gridAccess.addFacility(baseline, entrance);
-      const local = highlighted.reduce((sum, { cell }) => sum + (localIds.has(cell.grid_id) ? cell.population : 0), 0);
+      const localGrids = highlighted.map(({ cell }) => cell).filter(cell => localIds.has(cell.grid_id));
+      const local = localGrids.reduce((sum, cell) => sum + cell.population, 0);
       if (!local) continue;
       const walk = nearbyWalk(point)?.reduce((best, link) => (
         !best || link.trips > best.trips || (link.trips === best.trips && link.distanceM < best.distanceM) ? link : best
       ), null);
-      const footprint = highlighted.map(({ cell }) => cell.grid_id).join(',');
-      ranking.push({ pnu, name: parcel.address, point, local, district: benefit.newlyCovered, walk: walk ?? null, footprint });
+      ranking.push({ pnu, name: parcel.address, point, local, district: benefit.newlyCovered, walk: walk ?? null, localGrids });
     }
     ranking.sort(rankOrder);
-    let first;
-    let second;
-    let sameCoverage;
-    for (const candidate of ranking) {
-      if (first && candidate.footprint === first.footprint) {
-        if (!sameCoverage && matchesParcel(candidate)) sameCoverage = candidate;
-        continue;
+    const first = ranking.find(matchesParcel);
+    const recommendations = [];
+    if (first) {
+      recommendations.push(first);
+      const firstGrids = new Set(first.localGrids.map(cell => cell.grid_id));
+      const alternatives = [];
+      for (const candidate of ranking) {
+        if (candidate.pnu === first.pnu) continue;
+        const exclusiveLocal = candidate.localGrids.reduce((sum, cell) =>
+          firstGrids.has(cell.grid_id) ? sum : sum + cell.population, 0);
+        if (exclusiveLocal === 0) continue;
+        const separationM = routing.meters(first.point, candidate.point);
+        alternatives.push({ ...candidate, exclusiveLocal, separationM });
       }
-      if (!matchesParcel(candidate)) continue;
-      if (first) {
-        second = candidate;
-        break;
+      alternatives.sort((a, b) =>
+        Number(b.separationM >= PREFERRED_SEPARATION_M) - Number(a.separationM >= PREFERRED_SEPARATION_M)
+        || b.exclusiveLocal - a.exclusiveLocal || rankOrder(a, b));
+      const second = alternatives.find(matchesParcel);
+      if (second) {
+        first.exclusiveLocal = first.local - (second.local - second.exclusiveLocal);
+        recommendations.push(second);
       }
-      first = candidate;
     }
-    const recommendations = [first, second ?? sameCoverage].filter(Boolean).map(({ footprint, ...candidate }) => candidate);
-    return { recommendations, regionalPopulation, minArea, checked };
+    return {
+      recommendations: recommendations.map(({ localGrids, ...candidate }) => candidate),
+      regionalPopulation, minArea, checked, preferredSeparationM: PREFERRED_SEPARATION_M,
+    };
   }
 
   const api = { recommend, minimumArea };

@@ -7,7 +7,7 @@
   <title>관악구 15분 생활권 v2</title>
   <link rel="stylesheet" href="vendor/leaflet.css">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=service-coverage">
+  <link rel="stylesheet" href="style.css?v=population-digits">
   <script defer src="vendor/leaflet.js"></script>
   <script defer src="vendor/maplibre-gl.js"></script>
   <script defer src="vendor/leaflet-maplibre-gl.js"></script>
@@ -20,8 +20,8 @@
   <script defer src="routing.js?v=walk-grades"></script>
   <script defer src="grid-access.js?v=residential-approach"></script>
   <script defer src="recommendation-data.js"></script>
-  <script defer src="recommendation.js?v=walk-grades"></script>
-  <script defer src="app.js?v=service-coverage"></script>
+  <script defer src="recommendation.js?v=scenario-types"></script>
+  <script defer src="app.js?v=population-digits"></script>
 </head>
 <body>
   <header class="top">
@@ -73,11 +73,11 @@
           </div>
           <label for="scenarioType">추가할 시설 유형</label>
           <select id="scenarioType">
-            <option value="hospital-care">병원·종합병원</option>
+            <option value="hospital-care">병원급 진료</option>
           </select>
           <div class="recommendation-controls">
             <button type="button" class="go" id="recommendCandidates" aria-describedby="recommendationNote">후보 추천</button>
-            <p id="recommendationNote" class="routing-note">시설 유형을 바꾼 뒤 후보 추천을 누르면 해당 시설의 15분 사각지대를 줄일 부지를 찾아요.</p>
+            <p id="recommendationNote" class="routing-note">후보 1은 검토 지역의 신규 수혜 인구로, 후보 2는 후보 1의 수혜에 포함되지 않는 주민 수로 비교해요. 후보 간 직선거리 250m 이상을 우선해요.</p>
             <p id="recommendationStatus" class="routing-note" role="status" hidden></p>
           </div>
           <div class="scenario-pickers" role="group" aria-label="지도에 지정할 위치">

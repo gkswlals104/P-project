@@ -29,6 +29,8 @@ const COLORS = {
   shopping: '#925522', health: '#a13e55', education: '#4765a6',
   culture: '#07806b', civic: '#6b5190',
 };
+const HOSPITAL_CARE_LABEL = '병원급 진료';
+const DEFAULT_SCENARIO_TYPE = 'hospital-care';
 const COVERAGE_CATEGORIES = [
   { id: 'shopping', label: '상업', services: [
     ['시장', ['시장']],
@@ -37,7 +39,7 @@ const COVERAGE_CATEGORIES = [
   ] },
   { id: 'health', label: '의료', services: [
     ['의원급 진료', ['의원', '의원·클리닉', '치과', '치과의원', '한의원']],
-    ['병원급 진료', ['병원', '종합병원', '상급종합', '상급종합병원']],
+    [HOSPITAL_CARE_LABEL, ['병원', '종합병원', '상급종합', '상급종합병원']],
     ['약국', ['약국']],
   ] },
   { id: 'education', label: '교육·보육', services: [
@@ -60,8 +62,19 @@ const COVERAGE_MAP_TYPES = new Map(COVERAGE_CATEGORIES.flatMap(({ id, services }
   const mapServices = services.flatMap(service => service[0] === '공원·놀이터'
     ? [['공원', ['공원']], ['놀이터', ['놀이터']]] : [service]);
   if (id === 'health') mapServices.push(['보건소·보건지소', ['보건소', '보건지소']]);
-  return mapServices.map(service => [service[0], { id: 'map:' + service[0], group: id, services: [service] }]);
+  return mapServices.map(service => {
+    const [label, facilityTypes] = service;
+    return [label, { id: 'map:' + label, label, group: id, facilityTypes, services: [service] }];
+  });
 }));
+const SCENARIO_FACILITY_TYPES = new Map(Array.from(COVERAGE_MAP_TYPES, ([label, service]) =>
+  [label === HOSPITAL_CARE_LABEL ? DEFAULT_SCENARIO_TYPE : label, service]));
+const FACILITY_SERVICE_LABELS = new Map(Array.from(COVERAGE_MAP_TYPES.values()).flatMap(({ label, group, facilityTypes }) =>
+  facilityTypes.map(type => [group + '/' + type, label])));
+
+function facilityServiceLabel({ group, type }) {
+  return FACILITY_SERVICE_LABELS.get(group + '/' + type) ?? type;
+}
 const MAX_TIME = 900;
 const BASEMAP_STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const BASEMAP_CREDITS = '© <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> · © <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>';
@@ -153,6 +166,12 @@ function textNode(tag, text, className) {
 
 function people(count) {
   return count.toLocaleString('ko-KR') + '명';
+}
+
+function populationFigure(count, prefix = '') {
+  const figure = textNode('strong', '', 'population-figure');
+  figure.append(textNode('span', prefix + count.toLocaleString('ko-KR'), 'population-digits'), '명');
+  return figure;
 }
 
 function walkPeriod() {
@@ -542,11 +561,12 @@ function wholeDistrict() {
 const facilities = [...data.facilities, ...data.bicycle.facilities];
 const searchPlaces = [];
 for (const facility of facilities) {
-  const { name, point, address, type } = facility;
-  searchPlaces.push({ name, point, address, caption: type, facility, aliases: facility.aliases });
+  const { name, point, address } = facility;
+  const caption = facilityServiceLabel(facility);
+  searchPlaces.push({ name, point, address, caption, facility, aliases: facility.aliases });
   for (const entrance of facility.accessRecords || []) {
     if (entrance.role !== 'separate') continue;
-    searchPlaces.push({ name: name + ' ' + entrance.name, point: entrance.point, address, caption: type,
+    searchPlaces.push({ name: name + ' ' + entrance.name, point: entrance.point, address, caption,
       facility, entrance, aliases: facility.aliases?.map(alias => alias + ' ' + entrance.name) });
   }
 }
@@ -569,11 +589,11 @@ for (const entry of searchPlaces) {
 
 const state = {
   mode: 'reach', transport: 'foot', speeds: { foot: 1.4, bicycle: 11.35 }, group: 'all',
-  avoidStairs: false, coverageType: '병원급 진료', coverageGrid: null,
+  avoidStairs: false, coverageType: HOSPITAL_CARE_LABEL, coverageGrid: null,
   reach: searchPlaces[0], found: [],
 };
 const scenario = {
-  origin: null, one: null, two: null, type: 'hospital-care', target: 'one', effect: 'both',
+  origin: null, one: null, two: null, type: DEFAULT_SCENARIO_TYPE, target: 'one', effect: 'both',
 };
 
 function activeRouting() {
@@ -729,7 +749,7 @@ function showFacilities() {
     button.type = 'button';
     const name = textNode('span', '', 'facility-name');
     name.append(categoryDot(f.group), textNode('strong', f.name));
-    button.append(name, textNode('small', f.type),
+    button.append(name, textNode('small', facilityServiceLabel(f)),
                   textNode('span', howLong(entry.seconds), 'minutes'));
     button.addEventListener('click', () => {
       if (!map.getBounds().contains(f.point)) map.panTo(f.point);
@@ -798,9 +818,8 @@ function renderReach() {
 }
 
 function facilitiesOfType(access, type) {
-  return Array.from(access).filter(([facility]) => type === 'hospital-care'
-    ? facility.type === '병원' || facility.type === '종합병원'
-    : facility.type === type);
+  const { group, facilityTypes } = SCENARIO_FACILITY_TYPES.get(type);
+  return Array.from(access).filter(([facility]) => facility.group === group && facilityTypes.includes(facility.type));
 }
 
 function nearestScenarioFacility(network, search, existing) {
@@ -969,21 +988,27 @@ function renderPopulationImpact(model, existing, candidates) {
   const disconnected = baseline.totals.unlinked.population;
   function addResult(label, value, increase) {
     const detail = document.createElement('dd');
-    detail.append(textNode('strong', value));
-    if (increase !== undefined) detail.append(textNode('span', '신규 +' + people(increase), 'population-increase'));
+    detail.append(value === undefined
+      ? textNode('span', '도로망 연결 불가', 'population-unavailable')
+      : populationFigure(value));
+    if (increase !== undefined) {
+      const added = textNode('span', '신규 ', 'population-increase');
+      added.append(populationFigure(increase, '+'));
+      detail.append(added);
+    }
     results.append(textNode('dt', label), detail);
   }
-  addResult('현재', people(baseline.totals.reached.population));
+  addResult('현재', baseline.totals.reached.population);
   for (const [slot, entrance] of candidates) {
     const { label } = scenarioStyles[slot];
     if (!entrance) {
-      addResult(label + ' 추가', '도로망 연결 불가');
+      addResult(label + ' 추가');
       continue;
     }
     const { benefit, highlighted } = gridAccess.addFacility(baseline, entrance);
     benefits.set(slot, benefit);
     effects.set(slot, highlighted);
-    addResult(label + ' 추가', people(benefit.after), benefit.newlyCovered);
+    addResult(label + ' 추가', benefit.after, benefit.newlyCovered);
   }
   note.textContent = '후보를 한 곳씩 추가한 결과예요. 2024년 100m 격자 중심과 수록 시설 출입구를 도로망으로 연결해 추정했어요. 값이 없는 격자'
     + (disconnected ? '와 도로망에 연결되지 않은 ' + people(disconnected) : '')
@@ -1142,7 +1167,7 @@ async function recommendCandidates() {
       limit: MAX_TIME, gateDistance: GATE_SNAP_M, signal: run.signal,
     });
     run.signal.throwIfAborted();
-    const { recommendations, regionalPopulation, minArea } = result;
+    const { recommendations, regionalPopulation, minArea, preferredSeparationM } = result;
     if (!recommendations.length) {
       showRecommendationStatus(regionalPopulation
         ? '검토 지역에서 부지 기준과 신규 수혜 인구 조건을 함께 충족하는 후보를 찾지 못했어요.'
@@ -1157,8 +1182,15 @@ async function recommendCandidates() {
     recommendationContext = recommendationKey();
     setScenarioTarget('one');
     renderScenario(true);
+    let pairStatus = ' 검토 지역에서 후보 1과 다른 주민에게 혜택을 주는 두 번째 부지를 찾지 못했어요.';
+    if (two) {
+      const separation = '약 ' + Math.round(two.separationM).toLocaleString('ko-KR') + 'm';
+      pairStatus = two.separationM < preferredSeparationM
+        ? ' 후보 2는 인근 대체 부지예요. 가상 출입구 사이 직선거리 ' + separation + '예요.'
+        : ' 두 후보의 가상 출입구 사이 직선거리 ' + separation + '예요.';
+    }
     showRecommendationStatus('자동 추천 ' + recommendations.length + '곳 · 검토 지역 사각지대 인구 '
-      + people(regionalPopulation) + ' · 대지 ' + minArea.toLocaleString('ko-KR') + '㎡ 이상 검토');
+      + people(regionalPopulation) + ' · 대지 ' + minArea.toLocaleString('ko-KR') + '㎡ 이상 검토.' + pairStatus);
   } catch (error) {
     if (run.signal.aborted) return;
     console.error(error);
@@ -1206,7 +1238,7 @@ function renderCandidateComparison(benefits) {
     return site.status === 'found' ? value(site) : parcelMessages[site.status];
   }
   const rows = [
-    ['신규 15분 도달', ({ population }) => population ? '+' + people(population.newlyCovered) : '산출 불가'],
+    ['신규 15분 도달', ({ population }) => population ? populationFigure(population.newlyCovered, '+') : '산출 불가'],
     ['100m 내 통행 최다 구간', ({ walk }) => {
       if (!walk) return '통행량 자료 없음';
       if (!walk.strongest) return '집계된 구간 없음';
@@ -1231,8 +1263,15 @@ function renderCandidateComparison(benefits) {
       recommendationData?.buildingUses[site.pnu]?.join(', ') || '추가 확인 필요')],
   ];
   if (recommendationReport) {
-    rows.unshift(['검토 지역 신규 도달', ({ recommendation }) =>
-      recommendation ? '+' + people(recommendation.local) : '산출 불가']);
+    const localRows = [
+      ['검토 지역 신규 도달', ({ recommendation }) =>
+        recommendation ? populationFigure(recommendation.local, '+') : '산출 불가'],
+    ];
+    if (recommendationReport.two) {
+      localRows.push(['해당 후보에서만 신규 도달', ({ recommendation }) =>
+        recommendation?.exclusiveLocal === undefined ? '산출 불가' : populationFigure(recommendation.exclusiveLocal)]);
+    }
+    rows.unshift(...localRows);
   }
   for (const [label, getValue] of rows) {
     const row = body.insertRow();
@@ -1240,7 +1279,7 @@ function renderCandidateComparison(benefits) {
     for (const candidate of scenario.comparison) {
       const [main, detail] = [getValue(candidate)].flat();
       const cell = row.insertCell();
-      cell.textContent = main;
+      cell.append(main ?? '');
       if (detail) cell.append(textNode('small', detail));
     }
   }
@@ -1250,6 +1289,7 @@ function renderCandidateComparison(benefits) {
     + (walkVolume ? ' (' + walkPeriod() + ')' : '')
     + '. 부지 정보는 지적도, 도시계획, 건축물대장 기준이에요.'
     + (recommendationReport ? ' 추천은 프로젝트의 면적·용도지역 기준을 적용한 결과예요.' : '')
+    + (recommendationReport?.two ? ' 후보별 단독 수혜는 검토 지역에서 해당 후보로만 새로 15분 안에 도달하는 인구예요.' : '')
     + ' 기존 건물 활용, 차량 진입, 부지 확보 및 건립 가능 여부는 추가 확인이 필요해요.';
 }
 
@@ -1460,39 +1500,33 @@ function setupSearch(field, options) {
 setupSearch('placeSearch', 'placeOptions');
 setupSearch('scenarioOrigin', 'scenarioOriginOptions');
 
-const scenarioType = byId('scenarioType');
-for (const { group, label } of facilityFilters) {
-  const types = [...new Set(facilities.filter(facility => facility.group === group).map(facility => facility.type))]
-    .filter(type => type !== '상급종합' && type !== '상급종합병원');
-  if (!types.length) continue;
-  const options = document.createElement('optgroup');
-  options.label = label;
-  for (const type of types.sort((a, b) => a.localeCompare(b, 'ko-KR'))) {
-    const option = textNode('option', type);
-    option.value = type;
-    options.append(option);
+function fillFacilityTypes(select, types, selected) {
+  select.replaceChildren();
+  for (const { id, label } of COVERAGE_CATEGORIES) {
+    const options = document.createElement('optgroup');
+    options.label = label;
+    for (const [value, { group, label: typeLabel }] of types) {
+      if (group !== id) continue;
+      const option = textNode('option', typeLabel);
+      option.value = value;
+      options.append(option);
+    }
+    select.append(options);
   }
-  scenarioType.append(options);
+  select.value = selected;
 }
+
+const scenarioType = byId('scenarioType');
+fillFacilityTypes(scenarioType, SCENARIO_FACILITY_TYPES, scenario.type);
 scenarioType.addEventListener('change', () => {
   clearRecommendation();
   clearSuggestedCandidates();
   scenario.type = scenarioType.value;
   renderScenario();
 });
+
 const coverageType = byId('coverageType');
-for (const { id, label } of COVERAGE_CATEGORIES) {
-  const options = document.createElement('optgroup');
-  options.label = label;
-  for (const [type, { group }] of COVERAGE_MAP_TYPES) {
-    if (group !== id) continue;
-    const option = textNode('option', type);
-    option.value = type;
-    options.append(option);
-  }
-  coverageType.append(options);
-}
-coverageType.value = state.coverageType;
+fillFacilityTypes(coverageType, COVERAGE_MAP_TYPES, state.coverageType);
 coverageType.addEventListener('change', () => {
   state.coverageType = coverageType.value;
   renderCoverage();
@@ -1523,7 +1557,7 @@ byId('scenarioDemo').addEventListener('click', () => {
     message('난향동 예시에 필요한 출발지 데이터를 찾을 수 없어요.');
     return;
   }
-  scenario.type = scenarioType.value = 'hospital-care';
+  scenario.type = scenarioType.value = DEFAULT_SCENARIO_TYPE;
   scenario.one = { name: '난향15길 일대', point: [37.4635648, 126.9144407] };
   scenario.two = { name: '원신길 일대', point: [37.4607651, 126.9301048] };
   scenario.effect = 'both';
