@@ -7,7 +7,7 @@
   <title>관악구 15분 생활권 v2</title>
   <link rel="stylesheet" href="vendor/leaflet.css">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=recommendation">
+  <link rel="stylesheet" href="style.css?v=coverage-radar">
   <script defer src="vendor/leaflet.js"></script>
   <script defer src="vendor/maplibre-gl.js"></script>
   <script defer src="vendor/leaflet-maplibre-gl.js"></script>
@@ -16,10 +16,10 @@
   <script defer src="walk-volume-data.js"></script>
   <script defer src="candidate-evidence.js"></script>
   <script defer src="routing.js?v=population-2024"></script>
-  <script defer src="grid-access.js"></script>
+  <script defer src="grid-access.js?v=coverage-radar"></script>
   <script defer src="recommendation-data.js"></script>
   <script defer src="recommendation.js"></script>
-  <script defer src="app.js?v=candidate-display"></script>
+  <script defer src="app.js?v=coverage-radar"></script>
 </head>
 <body>
   <header class="top">
@@ -39,7 +39,6 @@
         <span class="switch-heading" id="mapModeHeading">지도 기능</span>
         <div class="view-switch">
           <button type="button" class="mode active" id="reachMode" aria-pressed="true">생활권 탐색</button>
-          <button type="button" class="mode" id="routeMode" aria-pressed="false">두 지점 길찾기</button>
           <button type="button" class="mode" id="coverageMode" aria-pressed="false">사각지대</button>
           <button type="button" class="mode" id="scenarioMode" aria-pressed="false">개선안 비교</button>
         </div>
@@ -58,25 +57,12 @@
           </div>
           <div id="placeOptions" class="suggestions" hidden></div>
         </form>
-        <form id="routeForm" class="mode-form" hidden>
-          <div class="route-field">
-            <label for="originSearch">출발지</label>
-            <input id="originSearch" type="search" placeholder="검색하거나 지도에서 선택" autocomplete="off" aria-controls="originOptions">
-            <div id="originOptions" class="suggestions" hidden></div>
-          </div>
-          <div class="route-field">
-            <label for="destinationSearch">목적지</label>
-            <input id="destinationSearch" type="search" placeholder="검색하거나 지도에서 선택" autocomplete="off" aria-controls="destinationOptions">
-            <div id="destinationOptions" class="suggestions" hidden></div>
-          </div>
-          <button type="submit" class="go route-submit">경로 확인</button>
-        </form>
         <form id="scenarioForm" class="mode-form scenario-form" hidden>
           <div class="scenario-form-heading">
             <label for="scenarioOrigin">검토할 지역</label>
             <button class="scenario-demo" type="button" id="scenarioDemo">난향동 예시 불러오기</button>
           </div>
-          <div class="route-field">
+            <div class="scenario-origin-field">
             <div class="input-line">
               <input id="scenarioOrigin" type="search" placeholder="시설명이나 주소 검색" autocomplete="off" aria-controls="scenarioOriginOptions">
               <button type="submit" class="go">검색</button>
@@ -103,11 +89,9 @@
           </div>
         </form>
         <div id="coverageForm" hidden>
-          <label for="coverageType">확인할 시설 유형</label>
-          <select id="coverageType">
-            <option value="hospital-care">병원·종합병원</option>
-          </select>
-          <p class="hint">격자마다 가장 가까운 시설까지 걸리는 시간을 확인해요.</p>
+          <label for="coverageCategory">지도에서 볼 시설 분야</label>
+          <select id="coverageCategory"></select>
+          <p class="hint">거주 인구가 확인된 격자의 15분 접근성을 표시해요.</p>
         </div>
         <p id="hint" class="hint">지도에서 원하는 지점을 클릭해도 출발점을 설정할 수 있어요.</p>
         <div class="speed-setting">
@@ -138,14 +122,21 @@
         </div>
         <ul id="facilityList" class="facility-list"></ul>
       </section>
-      <section id="routePanel" class="results" aria-labelledby="routeTitle" hidden>
-        <div class="result-title"><h2 id="routeTitle">도보 경로</h2></div>
-        <div id="routeResult" class="route-result" aria-live="polite"></div>
-      </section>
       <section id="coveragePanel" class="results coverage-panel" aria-labelledby="coverageTitle" hidden>
-        <div class="result-title"><h2 id="coverageTitle">관악구 15분 접근성</h2></div>
-        <dl id="coverageResults" aria-live="polite"></dl>
-        <p id="coverageNote" class="routing-note"></p>
+        <div class="result-title"><h2 id="coverageTitle">격자별 15분 접근성</h2></div>
+        <p id="coverageNote" class="coverage-empty" role="status"></p>
+        <div id="coverageProfile" hidden>
+          <div class="coverage-grid-meta">
+            <strong id="coveragePopulation" aria-live="polite"></strong>
+            <span id="coverageGridId"></span>
+          </div>
+          <svg id="coverageRadar" class="coverage-radar" viewBox="0 0 330 246" role="img"></svg>
+          <p id="coverageExplanation" class="routing-note"></p>
+          <div class="coverage-service-details">
+            <h3 id="coverageServiceTitle"></h3>
+            <dl id="coverageServices"></dl>
+          </div>
+        </div>
       </section>
       <section id="scenarioPanel" class="results scenario-panel" aria-labelledby="scenarioTitle" hidden>
         <div class="result-title"><h2 id="scenarioTitle">시설 추가 전후 비교</h2></div>

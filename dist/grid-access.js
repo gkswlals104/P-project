@@ -4,7 +4,16 @@
 
   function create(routing, cells, limit, snapDistance) {
     const originCache = new WeakMap();
+    const residentIndices = cells.flatMap((cell, index) => cell.population > 0 ? [index] : []);
     let cachedBaseline;
+    let coverageCache;
+
+    function originsFor(network) {
+      if (!originCache.has(network)) {
+        originCache.set(network, cells.map(({ point }) => routing.snap(network, point, snapDistance)));
+      }
+      return originCache.get(network);
+    }
 
     function measure(model, type, entrances) {
       const { network, speed, walkingSpeed } = model;
@@ -12,10 +21,7 @@
           && cachedBaseline.walkingSpeed === walkingSpeed && cachedBaseline.type === type) {
         return cachedBaseline;
       }
-      if (!originCache.has(network)) {
-        originCache.set(network, cells.map(({ point }) => routing.snap(network, point, snapDistance)));
-      }
-      const origins = originCache.get(network);
+      const origins = originsFor(network);
       const arrivals = routing.timesToDestinations(network, entrances, origins, speed, Infinity, walkingSpeed);
       const totals = {
         reached: { grids: 0, population: 0 },
@@ -33,6 +39,43 @@
       return cachedBaseline;
     }
 
+    function coverage(model, category) {
+      const { network, access, speed, walkingSpeed } = model;
+      if (coverageCache?.network !== network || coverageCache.speed !== speed || coverageCache.walkingSpeed !== walkingSpeed) {
+        const allOrigins = originsFor(network);
+        const origins = residentIndices.map(index => allOrigins[index]);
+        coverageCache = { network, speed, walkingSpeed, origins, categories: new Map() };
+      }
+      const { origins, categories } = coverageCache;
+      if (categories.has(category.id)) return categories.get(category.id);
+
+      const services = category.services.map(([label, types]) => {
+        const destinations = [];
+        for (const [facility, entrances] of access) {
+          if (facility.group === category.id && types.includes(facility.type)) destinations.push(...entrances);
+        }
+        const times = destinations.length
+          ? routing.timesToDestinations(network, destinations, origins, speed, limit, walkingSpeed)
+          : null;
+        return { label, times };
+      });
+      const hasAllServices = services.every(({ times }) => times);
+      const rows = new Map();
+      for (const [position, index] of residentIndices.entries()) {
+        const cell = cells[index];
+        const reached = services.filter(({ times }) => times && times[position] <= limit).length;
+        let kind = 'gap';
+        if (!origins[position]) kind = 'unlinked';
+        else if (!hasAllServices) kind = 'unknown';
+        else if (reached === services.length) kind = 'reached';
+        else if (reached > 0) kind = 'partial';
+        rows.set(cell.grid_id, { cell, kind, reached, position });
+      }
+      const result = { rows, services };
+      categories.set(category.id, result);
+      return result;
+    }
+
     function addFacility(baseline, entrance) {
       const { network, speed, walkingSpeed, origins, rows, totals } = baseline;
       const arrivals = routing.timesToDestinations(network, [entrance], origins, speed, limit, walkingSpeed);
@@ -48,7 +91,7 @@
       return { benefit: { before, after: before + newlyCovered, newlyCovered }, highlighted };
     }
 
-    return { measure, addFacility };
+    return { measure, coverage, addFacility };
   }
 
   const api = { create };

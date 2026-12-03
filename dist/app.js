@@ -19,12 +19,38 @@ const COLORS = {
   shopping: '#925522', health: '#a13e55', education: '#4765a6',
   culture: '#07806b', civic: '#6b5190',
 };
+const COVERAGE_CATEGORIES = [
+  { id: 'shopping', label: '상업', services: [
+    ['시장', ['시장']],
+    ['장보기', ['마트', '식료품점', '채소·과일가게']],
+    ['편의점', ['편의점']],
+  ] },
+  { id: 'health', label: '의료', services: [
+    ['의원급 진료', ['의원', '의원·클리닉', '치과', '치과의원', '한의원']],
+    ['병원급 진료', ['병원', '종합병원', '상급종합', '상급종합병원']],
+    ['약국', ['약국']],
+  ] },
+  { id: 'education', label: '교육·보육', services: [
+    ['학교', ['학교']],
+    ['어린이집·유치원', ['보육시설', '유치원']],
+    ['아동 돌봄', ['돌봄시설']],
+  ] },
+  { id: 'culture', label: '문화·여가', services: [
+    ['공원·놀이터', ['공원', '놀이터']],
+    ['도서관', ['도서관']],
+    ['생활체육', ['체육시설', '운동시설', '운동장']],
+  ] },
+  { id: 'civic', label: '행정·복지', services: [
+    ['주민센터·행정기관', ['주민센터', '행정기관']],
+    ['복지시설', ['복지시설']],
+    ['우체국', ['우체국']],
+  ] },
+];
 const MAX_TIME = 900;
 const BASEMAP_STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const BASEMAP_CREDITS = '© <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> · © <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>';
 const GATE_SNAP_M = 45;
 const ORIGIN_SNAP_M = 75;
-const NEARBY_WALK_END_M = 75;
 const POPULATION_CREDITS = '<a href="https://www.arcgis.com/home/item.html?id=47b0b8581930411a844f9352e633f8c0" target="_blank" rel="noopener">SGIS 인구 · 한국에스리</a>';
 const POPULATION_BANDS = [
   { min: 1000, label: '1,000명 이상', color: '#383477', opacity: .62 },
@@ -35,8 +61,10 @@ const POPULATION_BANDS = [
   { label: '값 없음', color: '#c2c8ce', opacity: .13 },
 ];
 const GRID_ACCESS_STYLES = {
-  reached: { label: '15분 이내', color: '#296786', fillColor: '#73aeca', fillOpacity: .42 },
-  gap: { label: '15분 내 수록 시설 없음', color: '#913c2a', fillColor: '#e88367', fillOpacity: .54 },
+  reached: { label: '모든 대표 서비스 15분 이내', color: '#24665d', fillColor: '#66b4a7', fillOpacity: .52 },
+  partial: { label: '일부 대표 서비스 15분 이내', color: '#9c6630', fillColor: '#efcb80', fillOpacity: .60 },
+  gap: { label: '15분 내 대표 서비스 없음', color: '#913c2a', fillColor: '#e88367', fillOpacity: .63 },
+  unknown: { label: '대표 서비스 자료 부족', color: '#685a84', fillColor: '#c7bdd8', fillOpacity: .50 },
   unlinked: { label: '도로망 미연결', color: '#59616c', fillColor: '#aeb5bf', fillOpacity: .48, dashArray: '3 3' },
   one: { label: '후보 1 신규 도달', color: '#8d6700', fillColor: '#ffda4c', fillOpacity: .66, weight: 2 },
   two: { label: '후보 2 신규 도달', color: '#a64818', fillColor: '#f58a48', fillOpacity: .62, weight: 2 },
@@ -201,6 +229,20 @@ function gridTime(seconds) {
   return Number.isFinite(seconds) ? exactTime(Math.ceil(seconds)) : '경로 없음';
 }
 
+function gridAt(point, accepts) {
+  return getGridCells().find(({ bounds, ring, grid_id }) => {
+    if (!accepts(grid_id) || !bounds.contains(point)) return false;
+    // The SGIS rings are convex in the grid's map coordinates.
+    let side = 0;
+    return ring.every((a, i) => {
+      const b = ring[(i + 1) % ring.length];
+      const direction = Math.sign((b.lng - a.lng) * (point.lat - a.lat) - (b.lat - a.lat) * (point.lng - a.lng));
+      side ||= direction;
+      return !direction || direction === side;
+    });
+  });
+}
+
 function inspectGrid(event) {
   const showPopulation = byId('gridMap').getAttribute('aria-pressed') === 'true';
   if ((!showPopulation && !analysisByGrid.size) || map.dragging.moving()
@@ -213,17 +255,7 @@ function inspectGrid(event) {
     gridTooltip.remove();
     return;
   }
-  const cell = getGridCells().find(({ bounds, ring, grid_id }) => {
-    if ((!showPopulation && !analysisByGrid.has(grid_id)) || !bounds.contains(point)) return false;
-    // The SGIS rings are convex in the grid's map coordinates.
-    let side = 0;
-    return ring.every((a, i) => {
-      const b = ring[(i + 1) % ring.length];
-      const direction = Math.sign((b.lng - a.lng) * (point.lat - a.lat) - (b.lat - a.lat) * (point.lng - a.lng));
-      side ||= direction;
-      return !direction || direction === side;
-    });
-  });
+  const cell = gridAt(point, id => showPopulation || analysisByGrid.has(id));
   if (!cell) {
     gridTooltip.remove();
     return;
@@ -241,7 +273,7 @@ function inspectGrid(event) {
       }
     } else if (analysis) {
       const label = GRID_ACCESS_STYLES[analysis.kind].label;
-      info.append(textNode('span', analysis.kind === 'unlinked' ? label : label + ' · ' + gridTime(analysis.before)));
+      info.append(textNode('span', label));
     }
     info.append(textNode('span', grid_id + (boundary_overlap ? ' · 구 경계 겹침' : '')));
     gridTooltip.setContent(info);
@@ -521,9 +553,8 @@ for (const entry of searchPlaces) {
 
 const state = {
   mode: 'reach', transport: 'foot', speeds: { foot: 1.4, bicycle: 11.35 }, group: 'all',
-  avoidStairs: false, coverageType: 'hospital-care',
-  reach: searchPlaces[0], from: searchPlaces[0], to: null,
-  routeTarget: 'destinationSearch', found: [],
+  avoidStairs: false, coverageCategory: 'health', coverageGrid: null,
+  reach: searchPlaces[0], found: [],
 };
 const scenario = {
   origin: null, one: null, two: null, type: 'hospital-care', target: 'one', effect: 'both',
@@ -555,7 +586,7 @@ function message(text) {
   status.hidden = !text;
 }
 
-function endMarker(place, kind = 'origin', label = kind === 'origin' ? '출발' : '도착') {
+function endMarker(place, kind = 'origin', label = '출발') {
   const icon = textNode('span', '', 'selected-pin');
   icon.append(textNode('span', '', 'selected-pin-dot'),
               textNode('span', label, 'selected-pin-label'));
@@ -605,18 +636,7 @@ function entranceLabel(facility, access) {
     && record.point[0] === access.point[0] && record.point[1] === access.point[1])?.name || '';
 }
 
-function openFacilityRoute(facility, entrance) {
-  setMode('route', false);
-  state.from = state.reach;
-  state.to = searchPlaces.find(p => p.facility === facility && p.entrance === entrance);
-  byId('originSearch').value = state.from.name;
-  byId('destinationSearch').value = state.to.name;
-  selections.originSearch = { text: state.from.name, entry: state.from };
-  selections.destinationSearch = { text: state.to.name, entry: state.to };
-  renderRoute(true);
-}
-
-function appendFacilityDetails(container, facility, access, offerRoutes = false) {
+function appendFacilityDetails(container, facility, access) {
   const label = entranceLabel(facility, access);
   if (label) container.append(textNode('span', '도착 지점 · ' + label));
   container.append(textNode('span', facility.detail));
@@ -633,12 +653,6 @@ function appendFacilityDetails(container, facility, access, offerRoutes = false)
   const list = textNode('ul', '');
   for (const entrance of facility.accessRecords) {
     const item = textNode('li', entrance.name + ' · ' + entrance.status);
-    if (offerRoutes && entrance.role === 'separate') {
-      const button = textNode('button', '이 지점까지 길찾기');
-      button.type = 'button';
-      button.addEventListener('click', () => openFacilityRoute(facility, entrance));
-      item.append(button);
-    }
     list.append(item);
   }
   details.append(list);
@@ -661,11 +675,7 @@ function pinFor(entry) {
   content.append(textNode('strong', f.name),
                  textNode('span', f.type + ' · ' + profiles[state.transport].name + ' ' + howLong(entry.seconds)));
   if (f.address) content.append(textNode('span', f.address));
-  appendFacilityDetails(content, f, entry.access, true);
-  const action = textNode('button', '이 시설까지 길찾기');
-  action.type = 'button';
-  action.addEventListener('click', () => openFacilityRoute(f));
-  content.append(action);
+  appendFacilityDetails(content, f, entry.access);
   marker.bindPopup(content);
   return marker;
 }
@@ -736,7 +746,7 @@ function renderReach() {
   if (state.reach.facility) {
     const content = textNode('div', '', 'place-detail');
     content.append(textNode('strong', state.reach.name));
-    appendFacilityDetails(content, state.reach.facility, null, true);
+    appendFacilityDetails(content, state.reach.facility);
     marker.bindPopup(content);
   }
   if (state.reach.facility?.entrances.length === 0) {
@@ -767,92 +777,6 @@ function renderReach() {
   edgeWarning(state.reach.point, profile, speed);
 }
 
-function nearbyWalkingDestination(network, search, points) {
-  let nearest = null;
-  for (const point of points) {
-    const snap = routing.snap(network, point, NEARBY_WALK_END_M);
-    if (!snap || (nearest && snap.distance >= nearest.gap)) continue;
-    // Finish on the network. The straight-line gap to the facility is not a route.
-    const result = routing.route(network, search, { ...snap, point: snap.coordinate, distance: 0 });
-    if (result) nearest = { point: snap.coordinate, gap: snap.distance, result };
-  }
-  return nearest;
-}
-
-function renderRoute(fit = false) {
-  clearMapOverlays();
-  const info = byId('routeResult');
-  info.replaceChildren();
-  const originMarker = state.from ? endMarker(state.from) : null;
-  const destinationMarker = state.to ? endMarker(state.to, 'destination') : null;
-  byId('currentStart').textContent = state.from?.name || '출발지 선택';
-  const { profile, network, access, bounds, speed, walkingSpeed } = activeRouting();
-  if (!state.from || !state.to) {
-    info.textContent = '두 지점을 정하면 ' + profile.name + ' 경로와 예상 시간이 표시돼요.';
-    return;
-  }
-  if (!bounds.contains(state.from.point) || !bounds.contains(state.to.point)) {
-    info.textContent = '출발지와 목적지를 도로 자료 범위 안에서 선택해 주세요.';
-    return;
-  }
-  const held = [state.from, state.to].find(place => place.facility?.entrances.length === 0);
-  if (held) {
-    const detail = textNode('div', '', 'place-detail');
-    detail.append(textNode('strong', held.name));
-    appendFacilityDetails(detail, held.facility);
-    info.append(detail);
-    return;
-  }
-  const from = startFor(network, access, state.from);
-  if (!from) {
-    info.textContent = state.avoidStairs ? '출발지 주변에서 계단을 피할 수 있는 연결로를 찾지 못했어요.'
-      : '출발지 주변에서 ' + profile.name + '로 연결할 길을 찾지 못했어요.';
-    return;
-  }
-  const search = routing.explore(network, from, speed, Infinity, walkingSpeed);
-  const facility = state.to.facility;
-  const useFacilityEntrances = facility && !state.to.entrance;
-  const connections = useFacilityEntrances ? access.get(facility) || []
-    : [routing.snap(network, state.to.point, GATE_SNAP_M)].filter(Boolean);
-  const to = timeTo(network, search, connections)?.access;
-  const nearby = !connections.length && facility && state.transport === 'foot'
-    ? nearbyWalkingDestination(network, search, useFacilityEntrances ? facility.entrances : [state.to.point])
-    : null;
-  const result = to ? routing.route(network, search, to) : nearby?.result;
-  if (!result) {
-    if (!connections.length) {
-      info.textContent = '목적지 ' + (facility ? '출입구' : '좌표') + '에서 ' + GATE_SNAP_M
-        + 'm 안에 ' + profile.name + ' 도로망과 연결되는 지점을 찾지 못했어요.';
-    } else {
-      info.textContent = state.avoidStairs ? '두 지점 사이에 계단을 피할 수 있는 경로를 찾지 못했어요.'
-        : '두 지점 사이 연결된 ' + profile.name + ' 경로를 찾지 못했어요.';
-    }
-    return;
-  }
-  originMarker.setLatLng(from.point);
-  if (nearby) {
-    endpoints.removeLayer(destinationMarker);
-    endMarker({ name: facility.name + ' 인근 보행로', point: nearby.point, fromMap: true }, 'destination', '안내 끝');
-  } else {
-    destinationMarker.setLatLng(to.point);
-  }
-  const prefix = nearby ? '인근 보행로까지 · ' : '';
-  info.append(textNode('div', prefix + exactTime(result.seconds) + ' · ' + Math.round(result.distance).toLocaleString('ko-KR') + 'm', 'route-metrics'));
-  info.append(textNode('p', state.from.name + ' → ' + state.to.name));
-  if (nearby) {
-    info.append(textNode('p', '안내가 끝나는 보행로에서 등록된 출입구까지 직선 약 ' + Math.round(nearby.gap)
-      + 'm예요. 이 구간은 보행 연결을 따로 확인해야 해요.'));
-  }
-  if (facility) {
-    const detail = textNode('div', '', 'place-detail');
-    appendFacilityDetails(detail, facility, to);
-    info.append(detail);
-  }
-  L.polyline(result.path, { renderer: overlay, color: '#fff', weight: 8, interactive: false }).addTo(paths);
-  const route = L.polyline(result.path, { renderer: overlay, color: '#086e77', weight: 5, interactive: false }).addTo(paths);
-  if (fit) map.fitBounds(route.getBounds().pad(.24), { animate: false, maxZoom: 16 });
-}
-
 function facilitiesOfType(access, type) {
   return Array.from(access).filter(([facility]) => type === 'hospital-care'
     ? facility.type === '병원' || facility.type === '종합병원'
@@ -869,48 +793,120 @@ function nearestScenarioFacility(network, search, existing) {
 }
 
 let gridAccess;
+let coverageModel;
+let coverageOutline;
 
 function gridBaseline(model, type, entrances) {
   gridAccess ??= window.GridAccess.create(routing, getGridCells(), MAX_TIME, ORIGIN_SNAP_M);
   return gridAccess.measure(model, type, entrances);
 }
 
-function renderCoverage() {
-  clearMapOverlays();
-  const model = activeRouting();
-  const type = state.coverageType;
-  const name = byId('coverageType').selectedOptions[0].textContent;
-  const results = byId('coverageResults');
+function appendRadarElement(svg, tag, attributes, content) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  if (content) element.textContent = content;
+  svg.append(element);
+}
+
+function renderRadar(axes) {
+  const svg = byId('coverageRadar');
+  svg.replaceChildren();
+  svg.setAttribute('aria-label', axes.map(({ label, value }) =>
+    label + ' ' + (value === null ? '산출 불가' : Math.round(value * 100) + '점')).join(', '));
+  const cx = 165, cy = 123, radius = 74;
+  const point = (i, scale) => {
+    const angle = i * Math.PI * 2 / axes.length - Math.PI / 2;
+    return [cx + Math.cos(angle) * radius * scale, cy + Math.sin(angle) * radius * scale];
+  };
+  for (const level of [1, 2 / 3, 1 / 3]) {
+    const points = axes.map((_, i) => point(i, level).join(',')).join(' ');
+    appendRadarElement(svg, 'polygon', { points, class: 'radar-ring' });
+  }
+  for (const [i, { label, value }] of axes.entries()) {
+    const [x, y] = point(i, 1);
+    appendRadarElement(svg, 'line', { x1: cx, y1: cy, x2: x, y2: y, class: 'radar-axis' });
+    const [labelX, labelY] = point(i, i === 0 ? 1.37 : 1.50);
+    appendRadarElement(svg, 'text', { x: labelX, y: labelY, class: 'radar-label' }, label);
+    appendRadarElement(svg, 'text', { x: labelX, y: labelY + 17, class: 'radar-score' },
+      value === null ? '—' : Math.round(value * 100) + '점');
+  }
+  const vertices = axes.map(({ value }, i) => value === null ? null : point(i, value));
+  if (vertices.every(Boolean)) {
+    appendRadarElement(svg, 'polygon', { points: vertices.map(p => p.join(',')).join(' '), class: 'radar-result' });
+  }
+  for (const vertex of vertices) {
+    if (vertex) appendRadarElement(svg, 'circle', { cx: vertex[0], cy: vertex[1], r: 4, class: 'radar-point' });
+  }
+}
+
+function renderCoverageProfile(emptyMessage) {
+  if (coverageOutline) analysisLayer.removeLayer(coverageOutline);
+  coverageOutline = null;
+  const profile = byId('coverageProfile');
   const note = byId('coverageNote');
-  byId('currentStart').textContent = name + ' · ' + model.profile.name + ' 15분';
-  results.replaceChildren();
-  const registered = facilitiesOfType(model.access, type);
-  const facilities = registered.filter(([, entrances]) => entrances.length);
-  if (!populationData || !facilities.length) {
-    showGridAnalysis();
-    if (!populationData) note.textContent = '격자 인구 데이터 파일을 불러오지 못했어요.';
-    else if (registered.length) {
-      note.textContent = '등록된 시설 ' + registered.length.toLocaleString('ko-KR') + '곳 중 현재 '
-        + model.profile.name + ' 도로망에 연결된 시설은 0곳이에요.';
-    } else {
-      note.textContent = model.profile.name + ' 분석 범위에 ‘' + name + '’으로 수록된 시설이 없어요.';
-    }
+  const row = analysisByGrid.get(state.coverageGrid);
+  profile.hidden = !row;
+  note.hidden = Boolean(row);
+  if (!row) {
+    note.textContent = emptyMessage || '지도에서 색칠된 격자를 누르면 다섯 분야의 접근성을 확인할 수 있어요.';
     return;
   }
 
-  const { rows, totals } = gridBaseline(model, type, facilities.flatMap(([, entrances]) => entrances));
-  const kinds = ['reached', 'gap', 'unlinked'];
-  for (const kind of kinds) {
-    const { grids, population } = totals[kind];
-    const label = textNode('dt', GRID_ACCESS_STYLES[kind].label);
-    label.dataset.coverageKind = kind;
-    const sum = textNode('dd', '');
-    sum.append(textNode('strong', people(population)), textNode('small', grids.toLocaleString('ko-KR') + '개 격자'));
-    results.append(label, sum);
+  const { cell, kind, position } = row;
+  coverageOutline = L.polygon(cell.ring, {
+    renderer: analysisRenderer, color: '#123e73', weight: 4, fill: false, interactive: false,
+  }).addTo(analysisLayer);
+  byId('coveragePopulation').textContent = '격자 인구 ' + people(cell.population);
+  byId('coverageGridId').textContent = cell.grid_id;
+  const axes = COVERAGE_CATEGORIES.map(category => {
+    const result = gridAccess.coverage(coverageModel, category);
+    const { reached, kind } = result.rows.get(cell.grid_id);
+    const value = kind === 'unknown' || kind === 'unlinked' ? null : reached / result.services.length;
+    return { label: category.label, value };
+  });
+  renderRadar(axes);
+  byId('coverageExplanation').textContent = kind === 'unlinked'
+    ? '이 격자는 도로망에 연결되지 않아 접근성 점수를 계산할 수 없어요.'
+    : '대표 서비스 3종 중 15분 안에 닿는 비율이에요. —는 자료 부족으로 계산할 수 없다는 뜻이에요.';
+  const category = COVERAGE_CATEGORIES.find(item => item.id === state.coverageCategory);
+  byId('coverageServiceTitle').textContent = category.label + ' 대표 서비스';
+  const details = byId('coverageServices');
+  details.replaceChildren();
+  for (const { label, times } of gridAccess.coverage(coverageModel, category).services) {
+    const seconds = times?.[position];
+    const time = kind === 'unlinked' ? '도로망 미연결'
+      : !times ? '시설 자료 부족'
+      : Number.isFinite(seconds) ? gridTime(seconds) : '15분 내 도달 없음';
+    details.append(textNode('dt', label), textNode('dd', time));
   }
-  note.textContent = '연결된 수록 시설 ' + facilities.length.toLocaleString('ko-KR') + '곳과 100m 격자 중심을 기준으로 계산했어요. '
-    + '인구 소계에는 공개값이 있는 격자만 합산했어요.';
-  showGridAnalysis('격자별 15분 접근성', rows, kinds);
+}
+
+function renderCoverage() {
+  clearMapOverlays();
+  coverageModel = activeRouting();
+  const category = COVERAGE_CATEGORIES.find(item => item.id === state.coverageCategory);
+  byId('currentStart').textContent = category.label + ' · ' + coverageModel.profile.name + ' 15분';
+  if (!populationData) {
+    showGridAnalysis();
+    renderCoverageProfile('격자 인구 데이터 파일을 불러오지 못했어요.');
+    return;
+  }
+  gridAccess ??= window.GridAccess.create(routing, getGridCells(), MAX_TIME, ORIGIN_SNAP_M);
+  const { rows } = gridAccess.coverage(coverageModel, category);
+  const kinds = ['reached', 'partial', 'gap', 'unknown', 'unlinked'];
+  const visibleKinds = new Set(Array.from(rows.values(), row => row.kind));
+  showGridAnalysis(category.label + ' 15분 접근성', [...rows.values()], kinds.filter(kind => visibleKinds.has(kind)));
+  renderCoverageProfile(rows.size ? undefined : '거주 인구가 확인된 격자가 없어요.');
+}
+
+function selectCoverageGrid(point) {
+  if (!analysisByGrid.size) return;
+  const cell = gridAt(point, id => analysisByGrid.has(id));
+  state.coverageGrid = cell?.grid_id ?? null;
+  renderCoverageProfile('거주 인구가 확인된 격자를 선택해 주세요.');
+  if (cell && window.matchMedia('(max-width: 730px)').matches) {
+    byId('coveragePanel').scrollIntoView({ block: 'start' });
+  }
 }
 
 function renderPopulationImpact(model, existing, candidates) {
@@ -1316,18 +1312,17 @@ function renderScenario(fit = false) {
 
 function renderMode() {
   if (state.mode === 'reach') renderReach();
-  else if (state.mode === 'route') renderRoute();
   else if (state.mode === 'coverage') renderCoverage();
   else renderScenario();
 }
 
-function setMode(mode, render = true) {
+function setMode(mode) {
   if (mode !== 'scenario' && recommendationRun) clearRecommendation();
   if (state.mode !== mode && analysisByGrid.size) showGridAnalysis();
   state.mode = mode;
   const isReach = mode === 'reach';
   const isScenario = mode === 'scenario';
-  for (const name of ['reach', 'route', 'coverage', 'scenario']) {
+  for (const name of ['reach', 'coverage', 'scenario']) {
     const selected = name === mode;
     const button = byId(name + 'Mode');
     button.classList.toggle('active', selected);
@@ -1336,14 +1331,15 @@ function setMode(mode, render = true) {
     byId(name + 'Panel').hidden = !selected;
   }
   byId('mapLegend').hidden = !isReach;
-  byId('hint').hidden = isScenario || mode === 'coverage';
-  byId('hint').textContent = isReach ? '지도에서 원하는 지점을 클릭해도 출발점을 설정할 수 있어요.'
-    : '입력란을 먼저 선택하면 지도에서 출발지나 목적지를 찍을 수 있어요.';
+  byId('hint').hidden = !isReach;
+  map.getContainer().setAttribute('aria-label', mode === 'coverage'
+    ? '15분 접근성을 확인할 격자를 선택하는 지도'
+    : '출발 지점을 선택할 수 있는 지도');
   if (isScenario && !scenario.origin) {
     selectPlace('scenarioOrigin', state.reach, false);
     return;
   }
-  if (render) renderMode();
+  renderMode();
 }
 
 function choices(query) {
@@ -1369,26 +1365,14 @@ const selections = {};
 function selectPlace(field, entry, pan = true) {
   byId(field).value = entry.name;
   selections[field] = { text: entry.name, entry };
-  byId({ placeSearch: 'placeOptions', originSearch: 'originOptions', destinationSearch: 'destinationOptions',
-    scenarioOrigin: 'scenarioOriginOptions' }[field]).hidden = true;
+  byId(field === 'placeSearch' ? 'placeOptions' : 'scenarioOriginOptions').hidden = true;
   if (field === 'placeSearch') {
     state.reach = entry;
-    if (!state.to) {
-      state.from = entry;
-      byId('originSearch').value = entry.name;
-      selections.originSearch = { text: entry.name, entry };
-    }
     if (pan) map.setView(entry.point, Math.max(map.getZoom(), 15), { animate: false });
     renderReach();
-  } else if (field === 'scenarioOrigin') {
+  } else {
     scenario.origin = entry;
     renderScenario(pan);
-  } else {
-    if (field === 'originSearch') state.from = entry;
-    else state.to = entry;
-    state.routeTarget = field === 'originSearch' ? 'destinationSearch' : 'originSearch';
-    if (pan && (!state.from || !state.to)) map.panTo(entry.point);
-    renderRoute(pan);
   }
 }
 
@@ -1417,9 +1401,6 @@ function setupSearch(field, options) {
     panel.hidden = !input.value.trim();
   }
   input.addEventListener('input', complete);
-  input.addEventListener('focus', () => {
-    if (field === 'originSearch' || field === 'destinationSearch') state.routeTarget = field;
-  });
   input.addEventListener('keydown', event => {
     if (event.key === 'Escape') panel.hidden = true;
     if (event.key === 'ArrowDown' && !panel.hidden) {
@@ -1433,12 +1414,9 @@ function setupSearch(field, options) {
 }
 
 setupSearch('placeSearch', 'placeOptions');
-setupSearch('originSearch', 'originOptions');
-setupSearch('destinationSearch', 'destinationOptions');
 setupSearch('scenarioOrigin', 'scenarioOriginOptions');
 
 const scenarioType = byId('scenarioType');
-const coverageType = byId('coverageType');
 for (const { group, label } of facilityFilters) {
   const types = [...new Set(facilities.filter(facility => facility.group === group).map(facility => facility.type))]
     .filter(type => type !== '상급종합' && type !== '상급종합병원');
@@ -1451,7 +1429,6 @@ for (const { group, label } of facilityFilters) {
     options.append(option);
   }
   scenarioType.append(options);
-  coverageType.append(options.cloneNode(true));
 }
 scenarioType.addEventListener('change', () => {
   clearRecommendation();
@@ -1459,8 +1436,15 @@ scenarioType.addEventListener('change', () => {
   scenario.type = scenarioType.value;
   renderScenario();
 });
-coverageType.addEventListener('change', () => {
-  state.coverageType = coverageType.value;
+const coverageCategory = byId('coverageCategory');
+for (const { id, label } of COVERAGE_CATEGORIES) {
+  const option = textNode('option', label);
+  option.value = id;
+  coverageCategory.append(option);
+}
+coverageCategory.value = state.coverageCategory;
+coverageCategory.addEventListener('change', () => {
+  state.coverageCategory = coverageCategory.value;
   renderCoverage();
 });
 
@@ -1509,20 +1493,7 @@ byId('reachForm').addEventListener('submit', event => {
   if (entry) selectPlace('placeSearch', entry);
   else message('수록된 시설명이나 주소를 입력하거나 지도에서 위치를 직접 선택해 주세요.');
 });
-byId('routeForm').addEventListener('submit', event => {
-  event.preventDefault();
-  const origin = matchInput('originSearch'), destination = matchInput('destinationSearch');
-  if (!origin || !destination) {
-    byId('routeResult').textContent = '출발지와 목적지를 검색 결과에서 고르거나 지도에서 각각 선택해 주세요.';
-    return;
-  }
-  state.from = origin;
-  state.to = destination;
-  renderRoute(true);
-});
-
 byId('reachMode').addEventListener('click', () => setMode('reach'));
-byId('routeMode').addEventListener('click', () => setMode('route'));
 byId('coverageMode').addEventListener('click', () => {
   setMode('coverage');
   wholeDistrict();
@@ -1568,7 +1539,6 @@ for (const button of transportButtons) {
     showSpeed();
     byId('bikeNote').hidden = !bicycle;
     byId('resultsTitle').textContent = profile.name + ' 15분 내 생활시설';
-    byId('routeTitle').textContent = profile.name + ' 경로';
     byId('mapLegend').setAttribute('aria-label', profile.name + ' 시간 범례');
     if (bicycle) {
       const { nodes, edges } = data.bicycle;
@@ -1592,7 +1562,10 @@ byId('speed').addEventListener('input', event => {
 });
 
 map.on('click', event => {
-  if (state.mode === 'coverage') return;
+  if (state.mode === 'coverage') {
+    selectCoverageGrid(event.latlng);
+    return;
+  }
   const point = [event.latlng.lat, event.latlng.lng];
   const label = point.map(value => value.toFixed(5)).join(', ');
   if (state.mode === 'scenario') {
@@ -1607,18 +1580,20 @@ map.on('click', event => {
     }
     return;
   }
-  const field = state.mode === 'reach' ? 'placeSearch' : state.routeTarget;
-  selectPlace(field, { name: label, point, fromMap: true }, false);
+  selectPlace('placeSearch', { name: label, point, fromMap: true }, false);
 });
 map.on('zoomend', () => pins.eachLayer(marker => marker.setRadius(pinRadius())));
 byId('placeSearch').value = state.reach.name;
-byId('originSearch').value = state.from.name;
 selections.placeSearch = { text: state.reach.name, entry: state.reach };
-selections.originSearch = selections.placeSearch;
 map.setView(data.start, 15);
 const setGridVisible = installPopulationSwitch();
 const setWalkVisible = installWalkSwitch();
 const mapContainer = map.getContainer();
+mapContainer.addEventListener('keydown', event => {
+  if (state.mode === 'coverage' && event.target === mapContainer && event.key === 'Enter') {
+    selectCoverageGrid(map.getCenter());
+  }
+});
 mapContainer.addEventListener('mousemove', inspectGrid);
 mapContainer.addEventListener('click', inspectGrid);
 mapContainer.addEventListener('mouseleave', () => gridTooltip.remove());
