@@ -41,23 +41,28 @@
 
     function coverage(model, category) {
       const { network, access, speed, walkingSpeed } = model;
+      const { id, group = id } = category;
       if (coverageCache?.network !== network || coverageCache.speed !== speed || coverageCache.walkingSpeed !== walkingSpeed) {
         const allOrigins = originsFor(network);
         const origins = residentIndices.map(index => allOrigins[index]);
-        coverageCache = { network, speed, walkingSpeed, origins, categories: new Map() };
+        coverageCache = { network, speed, walkingSpeed, origins, categories: new Map(), serviceTimes: new Map() };
       }
-      const { origins, categories } = coverageCache;
-      if (categories.has(category.id)) return categories.get(category.id);
+      const { origins, categories, serviceTimes } = coverageCache;
+      if (categories.has(id)) return categories.get(id);
 
       const services = category.services.map(([label, types]) => {
-        const destinations = [];
-        for (const [facility, entrances] of access) {
-          if (facility.group === category.id && types.includes(facility.type)) destinations.push(...entrances);
+        const key = JSON.stringify([group, types]);
+        if (!serviceTimes.has(key)) {
+          const destinations = [];
+          for (const [facility, entrances] of access) {
+            if (facility.group === group && types.includes(facility.type)) destinations.push(...entrances);
+          }
+          const times = destinations.length
+            ? routing.timesToDestinations(network, destinations, origins, speed, limit, walkingSpeed)
+            : null;
+          serviceTimes.set(key, times);
         }
-        const times = destinations.length
-          ? routing.timesToDestinations(network, destinations, origins, speed, limit, walkingSpeed)
-          : null;
-        return { label, times };
+        return { label, times: serviceTimes.get(key) };
       });
       const hasAllServices = services.every(({ times }) => times);
       const rows = new Map();
@@ -69,10 +74,11 @@
         else if (!hasAllServices) kind = 'unknown';
         else if (reached === services.length) kind = 'reached';
         else if (reached > 0) kind = 'partial';
-        rows.set(cell.grid_id, { cell, kind, reached, position });
+        const seconds = services.length === 1 ? services[0].times?.[position] : undefined;
+        rows.set(cell.grid_id, { cell, kind, reached, position, seconds });
       }
       const result = { rows, services };
-      categories.set(category.id, result);
+      categories.set(id, result);
       return result;
     }
 

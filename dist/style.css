@@ -113,6 +113,8 @@ input[type=search]::placeholder { color: #5b6f78; }
 .coverage-grid-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 8px; }
 .coverage-grid-meta strong { color: var(--navy); font-size: .94rem; }
 .coverage-grid-meta span { color: var(--muted); font-size: .78rem; }
+.coverage-map-result { display: flex; justify-content: space-between; gap: 8px; margin-top: 9px; padding: 8px 10px; border-radius: 6px; background: var(--surface); color: var(--navy); font-size: .81rem; }
+.coverage-map-result strong { text-align: right; font-variant-numeric: tabular-nums; }
 .coverage-radar { display: block; width: 100%; max-width: 355px; height: auto; margin: 4px auto; overflow: visible; }
 .radar-ring { fill: none; stroke: #c6d6d8; stroke-width: 1; }
 .radar-axis { stroke: #c6d6d8; stroke-width: 1; }

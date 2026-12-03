@@ -15,6 +15,15 @@ if (!data) {
   throw new Error('Missing map-data.js');
 }
 
+const walkGradeData = window.GWANAK_WALK_GRADES;
+const walkGrades = Array.isArray(walkGradeData?.grades)
+  && walkGradeData.grades.length === data.edges.length
+  && walkGradeData.signature === routing.networkSignature(data.nodes, data.edges)
+  ? walkGradeData.grades : undefined;
+byId('walkSlopeNote').textContent = walkGrades
+  ? '구간별 오르막·내리막을 반영해 도보시간을 추정해요. 표고 해상도 약 30m.'
+  : '현재 도로망에 맞는 경사 자료가 없어 일정한 보행 속도로 계산해요.';
+
 const COLORS = {
   shopping: '#925522', health: '#a13e55', education: '#4765a6',
   culture: '#07806b', civic: '#6b5190',
@@ -46,6 +55,12 @@ const COVERAGE_CATEGORIES = [
     ['우체국', ['우체국']],
   ] },
 ];
+const COVERAGE_MAP_TYPES = new Map(COVERAGE_CATEGORIES.flatMap(({ id, services }) => {
+  const mapServices = services.flatMap(service => service[0] === '공원·놀이터'
+    ? [['공원', ['공원']], ['놀이터', ['놀이터']]] : [service]);
+  if (id === 'health') mapServices.push(['보건소·보건지소', ['보건소', '보건지소']]);
+  return mapServices.map(service => [service[0], { id: 'map:' + service[0], group: id, services: [service] }]);
+}));
 const MAX_TIME = 900;
 const BASEMAP_STYLE = 'https://tiles.openfreemap.org/styles/positron';
 const BASEMAP_CREDITS = '© <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> · © <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>';
@@ -61,10 +76,9 @@ const POPULATION_BANDS = [
   { label: '값 없음', color: '#c2c8ce', opacity: .13 },
 ];
 const GRID_ACCESS_STYLES = {
-  reached: { label: '모든 대표 서비스 15분 이내', color: '#24665d', fillColor: '#66b4a7', fillOpacity: .52 },
-  partial: { label: '일부 대표 서비스 15분 이내', color: '#9c6630', fillColor: '#efcb80', fillOpacity: .60 },
-  gap: { label: '15분 내 대표 서비스 없음', color: '#913c2a', fillColor: '#e88367', fillOpacity: .63 },
-  unknown: { label: '대표 서비스 자료 부족', color: '#685a84', fillColor: '#c7bdd8', fillOpacity: .50 },
+  reached: { label: '15분 이내', color: '#24665d', fillColor: '#66b4a7', fillOpacity: .52 },
+  gap: { label: '15분 내 수록 시설 없음', color: '#913c2a', fillColor: '#e88367', fillOpacity: .63 },
+  unknown: { label: '시설 자료 부족', color: '#685a84', fillColor: '#c7bdd8', fillOpacity: .50 },
   unlinked: { label: '도로망 미연결', color: '#59616c', fillColor: '#aeb5bf', fillOpacity: .48, dashArray: '3 3' },
   one: { label: '후보 1 신규 도달', color: '#8d6700', fillColor: '#ffda4c', fillOpacity: .66, weight: 2 },
   two: { label: '후보 2 신규 도달', color: '#a64818', fillColor: '#f58a48', fillOpacity: .62, weight: 2 },
@@ -79,7 +93,7 @@ const WALK_BANDS = [
 ];
 const WALK_OPACITY = .92;
 const profiles = {
-  foot: { name: '도보', label: '보행 속도', min: 0.8, max: 1.8, step: 0.1, digits: 1, unit: 'm/s', data },
+  foot: { name: '도보', label: '평지 기준 보행 속도', min: 0.8, max: 1.8, step: 0.1, digits: 1, unit: 'm/s', data },
   bicycle: { name: '자전거', label: '자전거 속도', min: 8, max: 15, step: 0.05, digits: 2, unit: 'km/h', data: data.bicycle },
 };
 const scenarioStyles = {
@@ -273,7 +287,8 @@ function inspectGrid(event) {
       }
     } else if (analysis) {
       const label = GRID_ACCESS_STYLES[analysis.kind].label;
-      info.append(textNode('span', label));
+      info.append(textNode('span', Number.isFinite(analysis.seconds)
+        ? label + ' · ' + gridTime(analysis.seconds) : label));
     }
     info.append(textNode('span', grid_id + (boundary_overlap ? ' · 구 경계 겹침' : '')));
     gridTooltip.setContent(info);
@@ -553,7 +568,7 @@ for (const entry of searchPlaces) {
 
 const state = {
   mode: 'reach', transport: 'foot', speeds: { foot: 1.4, bicycle: 11.35 }, group: 'all',
-  avoidStairs: false, coverageCategory: 'health', coverageGrid: null,
+  avoidStairs: false, coverageType: '병원급 진료', coverageGrid: null,
   reach: searchPlaces[0], found: [],
 };
 const scenario = {
@@ -565,7 +580,9 @@ function activeRouting() {
   const bicycle = state.transport === 'bicycle';
   const bounds = bicycle ? bicycleBounds : walkingBounds;
   const model = state.avoidStairs ? (profile.withoutStairs ??= {}) : profile;
-  const network = model.network ??= routing.makeNetwork(profile.data.nodes, profile.data.edges, { avoidStairs: state.avoidStairs });
+  const network = model.network ??= routing.makeNetwork(profile.data.nodes, profile.data.edges, {
+    avoidStairs: state.avoidStairs, grades: bicycle ? undefined : walkGrades,
+  });
   const access = model.access ??= new Map((bicycle ? facilities : data.facilities).map(facility => [
     facility, facility.entrances.map(point => routing.snap(network, point, GATE_SNAP_M)).filter(Boolean),
   ]));
@@ -774,7 +791,7 @@ function renderReach() {
   }
   state.found.sort((a, b) => a.seconds - b.seconds);
   showFacilities();
-  edgeWarning(state.reach.point, profile, speed);
+  edgeWarning(state.reach.point, profile, speed / network.minTimeFactor);
 }
 
 function facilitiesOfType(access, type) {
@@ -858,6 +875,9 @@ function renderCoverageProfile(emptyMessage) {
   }).addTo(analysisLayer);
   byId('coveragePopulation').textContent = '격자 인구 ' + people(cell.population);
   byId('coverageGridId').textContent = cell.grid_id;
+  byId('coverageSelectedType').textContent = state.coverageType;
+  byId('coverageSelectedTime').textContent = Number.isFinite(row.seconds)
+    ? gridTime(row.seconds) : GRID_ACCESS_STYLES[kind].label;
   const axes = COVERAGE_CATEGORIES.map(category => {
     const result = gridAccess.coverage(coverageModel, category);
     const { reached, kind } = result.rows.get(cell.grid_id);
@@ -867,9 +887,10 @@ function renderCoverageProfile(emptyMessage) {
   renderRadar(axes);
   byId('coverageExplanation').textContent = kind === 'unlinked'
     ? '이 격자는 도로망에 연결되지 않아 접근성 점수를 계산할 수 없어요.'
-    : '대표 서비스 3종 중 15분 안에 닿는 비율이에요. —는 자료 부족으로 계산할 수 없다는 뜻이에요.';
-  const category = COVERAGE_CATEGORIES.find(item => item.id === state.coverageCategory);
-  byId('coverageServiceTitle').textContent = category.label + ' 대표 서비스';
+    : '분야마다 대표 서비스 3종 중 15분 안에 닿는 비율을 점수로 표시해요. 2종에 닿으면 67점이에요. —는 자료 부족이에요.';
+  const { group } = COVERAGE_MAP_TYPES.get(state.coverageType);
+  const category = COVERAGE_CATEGORIES.find(item => item.id === group);
+  byId('coverageServiceTitle').textContent = category.label + ' 점수 구성';
   const details = byId('coverageServices');
   details.replaceChildren();
   for (const { label, times } of gridAccess.coverage(coverageModel, category).services) {
@@ -884,18 +905,19 @@ function renderCoverageProfile(emptyMessage) {
 function renderCoverage() {
   clearMapOverlays();
   coverageModel = activeRouting();
-  const category = COVERAGE_CATEGORIES.find(item => item.id === state.coverageCategory);
-  byId('currentStart').textContent = category.label + ' · ' + coverageModel.profile.name + ' 15분';
+  const label = state.coverageType;
+  const selection = COVERAGE_MAP_TYPES.get(label);
+  byId('currentStart').textContent = label + ' · ' + coverageModel.profile.name + ' 15분';
   if (!populationData) {
     showGridAnalysis();
     renderCoverageProfile('격자 인구 데이터 파일을 불러오지 못했어요.');
     return;
   }
   gridAccess ??= window.GridAccess.create(routing, getGridCells(), MAX_TIME, ORIGIN_SNAP_M);
-  const { rows } = gridAccess.coverage(coverageModel, category);
-  const kinds = ['reached', 'partial', 'gap', 'unknown', 'unlinked'];
+  const { rows } = gridAccess.coverage(coverageModel, selection);
+  const kinds = ['reached', 'gap', 'unknown', 'unlinked'];
   const visibleKinds = new Set(Array.from(rows.values(), row => row.kind));
-  showGridAnalysis(category.label + ' 15분 접근성', [...rows.values()], kinds.filter(kind => visibleKinds.has(kind)));
+  showGridAnalysis(label + ' 15분 접근성', [...rows.values()], kinds.filter(kind => visibleKinds.has(kind)));
   renderCoverageProfile(rows.size ? undefined : '거주 인구가 확인된 격자가 없어요.');
 }
 
@@ -1307,7 +1329,7 @@ function renderScenario(fit = false) {
     for (const { cell } of analysisByGrid.values()) view.extend(cell.bounds);
     map.fitBounds(view.pad(.22), { animate: false, maxZoom: 16 });
   }
-  edgeWarning(scenario.origin.point, profile, speed);
+  edgeWarning(scenario.origin.point, profile, speed / network.minTimeFactor);
 }
 
 function renderMode() {
@@ -1436,15 +1458,21 @@ scenarioType.addEventListener('change', () => {
   scenario.type = scenarioType.value;
   renderScenario();
 });
-const coverageCategory = byId('coverageCategory');
+const coverageType = byId('coverageType');
 for (const { id, label } of COVERAGE_CATEGORIES) {
-  const option = textNode('option', label);
-  option.value = id;
-  coverageCategory.append(option);
+  const options = document.createElement('optgroup');
+  options.label = label;
+  for (const [type, { group }] of COVERAGE_MAP_TYPES) {
+    if (group !== id) continue;
+    const option = textNode('option', type);
+    option.value = type;
+    options.append(option);
+  }
+  coverageType.append(options);
 }
-coverageCategory.value = state.coverageCategory;
-coverageCategory.addEventListener('change', () => {
-  state.coverageCategory = coverageCategory.value;
+coverageType.value = state.coverageType;
+coverageType.addEventListener('change', () => {
+  state.coverageType = coverageType.value;
   renderCoverage();
 });
 
@@ -1538,6 +1566,7 @@ for (const button of transportButtons) {
     Object.assign(speedSlider, { min: profile.min, max: profile.max, step: profile.step, value: state.speeds[state.transport] });
     showSpeed();
     byId('bikeNote').hidden = !bicycle;
+    byId('walkSlopeNote').hidden = bicycle;
     byId('resultsTitle').textContent = profile.name + ' 15분 내 생활시설';
     byId('mapLegend').setAttribute('aria-label', profile.name + ' 시간 범례');
     if (bicycle) {

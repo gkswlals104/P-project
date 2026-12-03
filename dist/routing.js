@@ -51,16 +51,47 @@
     }
   }
 
-  function makeNetwork(nodes, edges, { avoidStairs = false } = {}) {
+  function networkSignature(nodes, edges) {
+    let value = 2166136261;
+    const mix = number => { value = Math.imul(value ^ number, 16777619); };
+    for (const [lat, lon] of nodes) {
+      mix(Math.round(lat * 1e7));
+      mix(Math.round(lon * 1e7));
+    }
+    for (const [from, to, length] of edges) {
+      mix(from);
+      mix(to);
+      mix(Math.round(length * 100));
+    }
+    return value >>> 0;
+  }
+
+  function toblerTimeFactor(grade) {
+    // Grades are signed tenths of a percent. Normalize walking time to flat ground.
+    return Math.exp(3.5 * (Math.abs(grade / 1000 + 0.05) - 0.05));
+  }
+
+  function makeNetwork(nodes, edges, { avoidStairs = false, grades } = {}) {
     const excludedFlags = avoidStairs ? STEPS : 0;
+    const forwardFactors = grades && Float64Array.from(grades, toblerTimeFactor);
+    const backwardFactors = grades && Float64Array.from(grades, grade => toblerTimeFactor(-grade));
+    let minTimeFactor = 1;
     const adjacency = nodes.map(() => []);
     const grid = new Map();
     const cell = value => Math.floor(value / GRID_SIZE);
     for (let index = 0; index < edges.length; index++) {
       const [u, v, length, flags] = edges[index];
       if (!(flags & excludedFlags)) {
-        if (flags & 1) adjacency[u].push([v, length, flags]);
-        if (flags & 2) adjacency[v].push([u, length, flags]);
+        if (flags & 1) {
+          const factor = forwardFactors?.[index] ?? 1;
+          adjacency[u].push([v, length, flags, factor]);
+          minTimeFactor = Math.min(minTimeFactor, factor);
+        }
+        if (flags & 2) {
+          const factor = backwardFactors?.[index] ?? 1;
+          adjacency[v].push([u, length, flags, factor]);
+          minTimeFactor = Math.min(minTimeFactor, factor);
+        }
       }
       // Keep excluded edges in the index so a point on a stair cannot jump to a nearby road.
       const a = nodes[u], b = nodes[v];
@@ -72,7 +103,7 @@
         }
       }
     }
-    return { nodes, edges, adjacency, grid, excludedFlags };
+    return { nodes, edges, adjacency, grid, excludedFlags, forwardFactors, backwardFactors, minTimeFactor };
   }
 
   function snap(network, point, maxDistance) {
@@ -118,8 +149,8 @@
     const distance = new Float64Array(network.nodes.length);
     const previous = new Int32Array(network.nodes.length).fill(-1);
     const queue = new MinHeap();
-    const seed = (node, gap, connector, initialSpeed, startDistance) => {
-      const seconds = connector + gap / initialSpeed;
+    const seed = (node, gap, connector, edgeSpeed, factor, startDistance) => {
+      const seconds = connector + gap / edgeSpeed * factor;
       if (seconds <= limit && seconds < travel[node]) {
         travel[node] = seconds;
         distance[node] = startDistance + gap;
@@ -129,17 +160,21 @@
     for (const start of starts) {
       const [a, b, length, flags] = network.edges[start.index];
       const connector = start.distance / walkingSpeed;
-      const initialSpeed = speedOn(flags, speed, walkingSpeed);
-      if ((flags & 2) || start.part < EPS) seed(a, start.part * length, connector, initialSpeed, start.distance);
-      if ((flags & 1) || start.part > 1 - EPS) seed(b, (1 - start.part) * length, connector, initialSpeed, start.distance);
+      const edgeSpeed = speedOn(flags, speed, walkingSpeed);
+      if ((flags & 2) || start.part < EPS) {
+        seed(a, start.part * length, connector, edgeSpeed, network.backwardFactors?.[start.index] ?? 1, start.distance);
+      }
+      if ((flags & 1) || start.part > 1 - EPS) {
+        seed(b, (1 - start.part) * length, connector, edgeSpeed, network.forwardFactors?.[start.index] ?? 1, start.distance);
+      }
     }
 
     while (queue.items.length) {
       const [seconds, at] = queue.pop();
       if (seconds > travel[at]) continue;
       if (seconds > limit) break;
-      for (const [next, gap, edgeFlags] of network.adjacency[at]) {
-        const candidate = seconds + gap / speedOn(edgeFlags, speed, walkingSpeed);
+      for (const [next, gap, edgeFlags, factor] of network.adjacency[at]) {
+        const candidate = seconds + gap / speedOn(edgeFlags, speed, walkingSpeed) * factor;
         if (candidate <= limit && candidate < travel[next]) {
           travel[next] = candidate;
           distance[next] = distance[at] + gap;
@@ -161,19 +196,21 @@
     for (let i = 0; i < network.edges.length; i++) {
       const [u, v, length, flags] = network.edges[i];
       if (flags & network.excludedFlags) continue;
-      const cost = length / speedOn(flags, speed, walkingSpeed);
+      const flatTime = length / speedOn(flags, speed, walkingSpeed);
+      const forward = flatTime * (network.forwardFactors?.[i] ?? 1);
+      const backward = flatTime * (network.backwardFactors?.[i] ?? 1);
       const spans = [];
       if ((flags & 1) && travel[u] < limit) {
-        spans.push([0, Math.min(1, (limit - travel[u]) / cost)]);
+        spans.push([0, Math.min(1, (limit - travel[u]) / forward)]);
       }
       if ((flags & 2) && travel[v] < limit) {
-        spans.push([Math.max(0, 1 - (limit - travel[v]) / cost), 1]);
+        spans.push([Math.max(0, 1 - (limit - travel[v]) / backward), 1]);
       }
       if (i === start.index) {
-        const remaining = (limit - start.distance / walkingSpeed) / cost;
+        const remaining = limit - start.distance / walkingSpeed;
         if (remaining > 0) spans.push([
-          Math.max(0, start.part - ((flags & 2) ? remaining : 0)),
-          Math.min(1, start.part + ((flags & 1) ? remaining : 0)),
+          Math.max(0, start.part - ((flags & 2) ? remaining / backward : 0)),
+          Math.min(1, start.part + ((flags & 1) ? remaining / forward : 0)),
         ]);
       }
       if (!spans.length) continue;
@@ -195,13 +232,15 @@
   function arrive(network, search, end) {
     const [u, v, length, flags] = network.edges[end.index];
     const { travel, distance, speed, walkingSpeed, start } = search;
-    const endSpeed = speedOn(flags, speed, walkingSpeed);
+    const edgeSpeed = speedOn(flags, speed, walkingSpeed);
+    const forwardFactor = network.forwardFactors?.[end.index] ?? 1;
+    const backwardFactor = network.backwardFactors?.[end.index] ?? 1;
     let seconds = Infinity;
     let lengthTraveled = Infinity;
     let terminal = -1;
-    const consider = (node, fraction) => {
+    const consider = (node, fraction, factor) => {
       const gap = fraction * length;
-      const candidate = travel[node] + gap / endSpeed;
+      const candidate = travel[node] + gap / edgeSpeed * factor;
       if (candidate < seconds) {
         seconds = candidate;
         lengthTraveled = distance[node] + gap;
@@ -209,17 +248,18 @@
       }
     };
     if ((flags & 1) || end.part < EPS) {
-      consider(u, end.part);
+      consider(u, end.part, forwardFactor);
     }
     if ((flags & 2) || end.part > 1 - EPS) {
-      consider(v, 1 - end.part);
+      consider(v, 1 - end.part, backwardFactor);
     }
     const startsOnEdge = search.startsByEdge?.get(end.index) || (start?.index === end.index ? [start] : []);
     for (const nearby of startsOnEdge) {
       const direction = end.part - nearby.part;
       if (Math.abs(direction) < EPS || (direction > 0 && (flags & 1)) || (direction < 0 && (flags & 2))) {
         const gap = Math.abs(direction) * length;
-        const direct = nearby.distance / walkingSpeed + gap / endSpeed;
+        const factor = direction >= 0 ? forwardFactor : backwardFactor;
+        const direct = nearby.distance / walkingSpeed + gap / edgeSpeed * factor;
         if (direct < seconds) {
           seconds = direct;
           lengthTraveled = nearby.distance + gap;
@@ -234,12 +274,16 @@
     if (network.reverse) return network.reverse;
     const adjacency = network.nodes.map(() => []);
     for (const [from, neighbors] of network.adjacency.entries()) {
-      for (const [to, length, flags] of neighbors) adjacency[to].push([from, length, flags]);
+      for (const [to, length, flags, factor] of neighbors) adjacency[to].push([from, length, flags, factor]);
     }
     const edges = network.edges.map(([u, v, length, flags]) => [
       u, v, length, (flags & ~3) | ((flags & 1) << 1) | ((flags & 2) >> 1),
     ]);
-    network.reverse = { nodes: network.nodes, edges, adjacency };
+    // A reverse search follows original directed costs, including that direction's grade.
+    network.reverse = {
+      nodes: network.nodes, edges, adjacency,
+      forwardFactors: network.backwardFactors, backwardFactors: network.forwardFactors,
+    };
     return network.reverse;
   }
 
@@ -274,7 +318,7 @@
     };
   }
 
-  const api = { meters, makeNetwork, snap, explore, reachable, arrive, route, timesToDestinations };
+  const api = { meters, networkSignature, makeNetwork, snap, explore, reachable, arrive, route, timesToDestinations };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.WalkRouting = api;
 })(globalThis);

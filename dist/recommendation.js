@@ -49,7 +49,7 @@
     const longitudes = localGaps.map(({ cell }) => cell.point[1]);
     const south = Math.min(...latitudes), north = Math.max(...latitudes);
     const west = Math.min(...longitudes), east = Math.max(...longitudes);
-    const maxDistance = Math.max(speed, walkingSpeed) * limit + 100;
+    const maxDistance = Math.max(speed / (network.minTimeFactor ?? 1), walkingSpeed) * limit + 100;
     const ranking = [];
     let checked = 0;
     let deadline = performance.now() + 25;
