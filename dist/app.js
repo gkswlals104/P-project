@@ -831,8 +831,12 @@ function appendRadarElement(svg, tag, attributes, content) {
 function renderRadar(axes) {
   const svg = byId('coverageRadar');
   svg.replaceChildren();
-  svg.setAttribute('aria-label', axes.map(({ label, value }) =>
-    label + ' ' + (value === null ? '산출 불가' : Math.round(value * 100) + '점')).join(', '));
+  const summaries = axes.map(({ label, value, reached, total }) => ({
+    label,
+    text: value === null ? null : reached + '/' + total + '종 충족 (' + Math.round(value * 100) + '%)',
+  }));
+  svg.setAttribute('aria-label', summaries.map(({ label, text }) =>
+    label + ' ' + (text ?? '산출 불가')).join(', '));
   const cx = 165, cy = 123, radius = 74;
   const point = (i, scale) => {
     const angle = i * Math.PI * 2 / axes.length - Math.PI / 2;
@@ -842,13 +846,13 @@ function renderRadar(axes) {
     const points = axes.map((_, i) => point(i, level).join(',')).join(' ');
     appendRadarElement(svg, 'polygon', { points, class: 'radar-ring' });
   }
-  for (const [i, { label, value }] of axes.entries()) {
+  for (const [i, { label, text }] of summaries.entries()) {
     const [x, y] = point(i, 1);
     appendRadarElement(svg, 'line', { x1: cx, y1: cy, x2: x, y2: y, class: 'radar-axis' });
     const [labelX, labelY] = point(i, i === 0 ? 1.37 : 1.50);
     appendRadarElement(svg, 'text', { x: labelX, y: labelY, class: 'radar-label' }, label);
     appendRadarElement(svg, 'text', { x: labelX, y: labelY + 17, class: 'radar-score' },
-      value === null ? '—' : Math.round(value * 100) + '점');
+      text ?? '—');
   }
   const vertices = axes.map(({ value }, i) => value === null ? null : point(i, value));
   if (vertices.every(Boolean)) {
@@ -892,8 +896,9 @@ function renderCoverageProfile(emptyMessage) {
   const axes = COVERAGE_CATEGORIES.map(category => {
     const result = gridAccess.coverage(coverageModel, category);
     const { reached, kind } = result.rows.get(cell.grid_id);
-    const value = kind === 'unknown' || kind === 'unlinked' ? null : reached / result.services.length;
-    return { label: category.label, value };
+    const total = result.services.length;
+    const value = kind === 'unknown' || kind === 'unlinked' ? null : reached / total;
+    return { label: category.label, reached, total, value };
   });
   renderRadar(axes);
   const explanation = byId('coverageExplanation');
@@ -902,19 +907,20 @@ function renderCoverageProfile(emptyMessage) {
       ? '보완한 연결 경로의 계단 유무가 확인되지 않아 이 설정에서는 점수를 계산할 수 없어요.'
       : '이 격자는 도로망에 연결되지 않아 접근성 점수를 계산할 수 없어요.';
   } else {
-    explanation.textContent = '분야마다 대표 서비스 3종 중 15분 안에 닿는 비율을 점수로 표시해요. 2종에 닿으면 67점이에요. —는 자료 부족이에요.';
+    explanation.textContent = '대표 서비스 중 15분 안에 도달할 수 있는 종류의 비율이에요. —는 자료 부족으로 계산할 수 없는 경우예요.';
   }
   const { group } = COVERAGE_MAP_TYPES.get(state.coverageType);
   const category = COVERAGE_CATEGORIES.find(item => item.id === group);
-  byId('coverageServiceTitle').textContent = category.label + ' 점수 구성';
+  byId('coverageServiceTitle').textContent = category.label + ' 서비스별 도달 여부';
   const details = byId('coverageServices');
   details.replaceChildren();
   for (const { label, times } of gridAccess.coverage(coverageModel, category).services) {
     const seconds = times?.[position];
-    const time = kind === 'unlinked' ? '도로망 미연결'
+    const reached = Number.isFinite(seconds);
+    const status = kind === 'unlinked' ? '도로망 미연결'
       : !times ? '시설 자료 부족'
-      : Number.isFinite(seconds) ? gridTime(seconds) : '15분 내 도달 없음';
-    details.append(textNode('dt', label), textNode('dd', time));
+      : reached ? '충족 · ' + gridTime(seconds) : '15분 내 도달 없음';
+    details.append(textNode('dt', label), textNode('dd', status, reached ? 'coverage-service-reached' : ''));
   }
 }
 

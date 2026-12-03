@@ -119,7 +119,7 @@ input[type=search]::placeholder { color: #5b6f78; }
 .radar-ring { fill: none; stroke: #c6d6d8; stroke-width: 1; }
 .radar-axis { stroke: #c6d6d8; stroke-width: 1; }
 .radar-label, .radar-score { fill: var(--ink); font: 700 13px/1 sans-serif; text-anchor: middle; }
-.radar-score { fill: #206954; font-weight: 800; font-variant-numeric: tabular-nums; }
+.radar-score { fill: #206954; font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .radar-result { fill: #26a28d; fill-opacity: .25; stroke: #206954; stroke-width: 2.4; stroke-linejoin: round; }
 .radar-point { fill: #206954; stroke: white; stroke-width: 1.4; }
 .coverage-service-details { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px; }
@@ -127,6 +127,10 @@ input[type=search]::placeholder { color: #5b6f78; }
 .coverage-service-details dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 8px; margin: 0; font-size: .81rem; }
 .coverage-service-details dt { font-weight: 700; }
 .coverage-service-details dd { margin: 0; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.coverage-service-details dd.coverage-service-reached { color: #206954; font-weight: 700; }
+.coverage-method { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 9px; }
+.coverage-method summary { color: var(--navy); cursor: pointer; font-weight: 700; }
+.coverage-method p { margin: 6px 0 0; }
 .candidate-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0; font-size: .81rem; }
 .candidate-table th, .candidate-table td { padding: 7px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .candidate-table thead { background: var(--surface); }
