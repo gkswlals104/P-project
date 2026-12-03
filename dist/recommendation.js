@@ -40,12 +40,14 @@
     nearbyWalk, matchesParcel, type, group, limit, gateDistance, signal }) {
     const { network, speed, walkingSpeed, origins, rows } = baseline;
     const search = routing.explore(network, start, speed, limit, walkingSpeed);
-    const localGaps = rows.filter(({ cell, kind }, i) => kind === 'gap' && cell.population > 0
+    const reviewRows = rows.filter(({ cell }, i) => cell.population > 0 && origins[i]
       && routing.arrive(network, search, origins[i]).seconds <= limit);
+    const localGaps = reviewRows.filter(({ kind }) => kind === 'gap');
     const localIds = new Set(localGaps.map(({ cell }) => cell.grid_id));
+    const reviewPopulation = reviewRows.reduce((sum, { cell }) => sum + cell.population, 0);
     const regionalPopulation = localGaps.reduce((sum, { cell }) => sum + cell.population, 0);
     const minArea = minimumArea(type, group);
-    if (!localIds.size) return { recommendations: [], regionalPopulation, minArea };
+    if (!localIds.size) return { recommendations: [], regionalPopulation, reviewPopulation, minArea, checked: 0 };
 
     const latitudes = localGaps.map(({ cell }) => cell.point[0]);
     const longitudes = localGaps.map(({ cell }) => cell.point[1]);
@@ -105,7 +107,7 @@
     }
     return {
       recommendations: recommendations.map(({ localGrids, ...candidate }) => candidate),
-      regionalPopulation, minArea, checked, preferredSeparationM: PREFERRED_SEPARATION_M,
+      regionalPopulation, reviewPopulation, minArea, checked, preferredSeparationM: PREFERRED_SEPARATION_M,
     };
   }
 

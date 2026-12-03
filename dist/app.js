@@ -1167,11 +1167,21 @@ async function recommendCandidates() {
       limit: MAX_TIME, gateDistance: GATE_SNAP_M, signal: run.signal,
     });
     run.signal.throwIfAborted();
-    const { recommendations, regionalPopulation, minArea, preferredSeparationM } = result;
+    const { recommendations, regionalPopulation, reviewPopulation, minArea, checked, preferredSeparationM } = result;
     if (!recommendations.length) {
-      showRecommendationStatus(regionalPopulation
-        ? '검토 지역에서 부지 기준과 신규 수혜 인구 조건을 함께 충족하는 후보를 찾지 못했어요.'
-        : '검색 지점의 15분 검토 지역에서 수록 인구가 있는 사각지대를 찾지 못했어요.');
+      const { label } = SCENARIO_FACILITY_TYPES.get(type);
+      if (regionalPopulation > 0) {
+        const gap = label + ' 15분 사각지대 인구 ' + people(regionalPopulation) + '. ';
+        showRecommendationStatus(gap + (checked
+          ? '도로망에 연결된 부지 ' + checked.toLocaleString('ko-KR')
+            + '곳을 검토했지만 추천 조건을 모두 만족하는 부지를 찾지 못했어요.'
+          : '면적·용도지역 등 부지 기준을 충족하고 도로망에 연결되는 후보를 찾지 못했어요.'));
+      } else if (reviewPopulation > 0) {
+        showRecommendationStatus('검토 지역에서 분석 가능한 주민 ' + people(reviewPopulation)
+          + '이 모두 수록된 ' + label + ' 시설에 15분 안에 갈 수 있어요. 신규 15분 수혜 인구는 0명이에요.');
+      } else {
+        showRecommendationStatus('이 출발지의 15분 검토 지역에서 도로망에 연결된 거주 격자를 찾지 못했어요.');
+      }
       return;
     }
     const [one, two] = recommendations;
