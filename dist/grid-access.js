@@ -2,9 +2,13 @@
 (function (root) {
   'use strict';
 
+  const DETOUR_RATIO = 1.5;
+  const MAX_DIAGNOSES = 3;
+
   function create(routing, cells, limit, snapDistance) {
     const originCache = new WeakMap();
     const residentIndices = cells.flatMap((cell, index) => cell.population > 0 ? [index] : []);
+    const indexByGrid = new Map(residentIndices.map(index => [cells[index].grid_id, index]));
     let cachedBaseline;
     let coverageCache;
 
@@ -91,6 +95,56 @@
       return result;
     }
 
+    function originFor(model, gridId) {
+      return originsFor(model)[indexByGrid.get(gridId)] ?? null;
+    }
+
+    function diagnose(model, gridId, categories) {
+      const origin = originFor(model, gridId);
+      if (!origin) return { gaps: [], unresolved: true };
+      const { network, access, speed, walkingSpeed } = model;
+      const cell = cells[indexByGrid.get(gridId)];
+      let unresolved = false;
+      const pending = [];
+      for (const category of categories) {
+        const { rows, services } = coverage(model, category);
+        const { position } = rows.get(gridId);
+        for (const [index, [label, types, publicPriority]] of category.services.entries()) {
+          const { times } = services[index];
+          if (!times) unresolved = true;
+          else if (times[position] > limit) pending.push({ label, types, publicPriority, group: category.id });
+        }
+      }
+      if (!pending.length) return { gaps: [], unresolved };
+      // Search beyond 15 minutes only from this selected grid, using the same origin as the radar.
+      const search = routing.explore(network, origin, speed, Infinity, walkingSpeed);
+      const gaps = [];
+      for (const { label, types, publicPriority, group } of pending) {
+        let best;
+        for (const [facility, entrances] of access) {
+          if (facility.group !== group || !types.includes(facility.type)) continue;
+          for (const entrance of entrances) {
+            const arrival = routing.arrive(network, search, entrance);
+            if (Number.isFinite(arrival.seconds) && (!best || arrival.seconds < best.seconds)) {
+              best = { ...arrival, entrance, facilityName: facility.name };
+            }
+          }
+        }
+        if (!best) { unresolved = true; continue; }
+        if (best.seconds <= limit) continue;
+        const directDistance = routing.meters(cell.point, best.entrance.point);
+        // Walking uses one flat speed. Distance includes both connectors and any residential approach.
+        const flatSeconds = network.forwardFactors && speed === walkingSpeed ? best.distance / speed : undefined;
+        const slopeDelay = flatSeconds <= limit ? best.seconds - flatSeconds : 0;
+        const detour = directDistance > 0 && best.distance / directDistance >= DETOUR_RATIO;
+        gaps.push({ label, publicPriority: Boolean(publicPriority), facilityName: best.facilityName,
+          seconds: best.seconds, distance: best.distance, directDistance, flatSeconds, slopeDelay, detour });
+      }
+      gaps.sort((a, b) => Number(b.publicPriority) - Number(a.publicPriority) || b.seconds - a.seconds
+        || a.label.localeCompare(b.label, 'ko'));
+      return { gaps: gaps.slice(0, MAX_DIAGNOSES), unresolved };
+    }
+
     function addFacility(baseline, entrance) {
       const { network, speed, walkingSpeed, origins, rows, totals } = baseline;
       const arrivals = routing.timesToDestinations(network, [entrance], origins, speed, limit, walkingSpeed);
@@ -106,7 +160,7 @@
       return { benefit: { before, after: before + newlyCovered, newlyCovered }, highlighted };
     }
 
-    return { measure, coverage, addFacility };
+    return { measure, coverage, diagnose, originFor, addFacility };
   }
 
   const api = { create };

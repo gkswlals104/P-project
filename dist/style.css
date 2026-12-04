@@ -126,6 +126,17 @@ input[type=search]::placeholder { color: #5b6f78; }
 .radar-score { fill: #206954; font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .radar-result { fill: #26a28d; fill-opacity: .25; stroke: #206954; stroke-width: 2.4; stroke-linejoin: round; }
 .radar-point { fill: #206954; stroke: white; stroke-width: 1.4; }
+.coverage-diagnosis { margin-top: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.coverage-diagnosis h3 { margin: 0 0 7px; color: var(--navy); font-size: .93rem; }
+.coverage-diagnosis ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.coverage-diagnosis ul:empty { display: none; }
+.coverage-diagnosis-item { padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: white; }
+.coverage-diagnosis-item h4 { margin: 0 0 5px; color: var(--navy); font-size: .86rem; }
+.coverage-diagnosis-item p { margin: 4px 0; color: var(--muted); font-size: .8rem; line-height: 1.45; overflow-wrap: anywhere; }
+.coverage-diagnosis-item p.coverage-diagnosis-time { color: var(--ink); font-weight: 700; }
+.coverage-diagnosis-action { min-height: 36px; margin-top: 5px; padding: 5px 10px; border: 1px solid #accac4; border-radius: 5px; background: #eef8f4; color: #185947; font-size: .8rem; font-weight: 700; text-align: left; }
+.coverage-diagnosis-action:hover { background: #e0f1eb; }
+.coverage-diagnosis .routing-note { margin: 7px 0 0; }
 .coverage-service-details { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px; }
 .coverage-service-details h3 { margin: 0 0 8px; font-size: .9rem; }
 .coverage-service-details dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 8px; margin: 0; font-size: .81rem; }

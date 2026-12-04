@@ -7,7 +7,7 @@
   <title>관악구 15분 생활권 v2</title>
   <link rel="stylesheet" href="vendor/leaflet.css">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=population-digits">
+  <link rel="stylesheet" href="style.css?v=grid-diagnosis">
   <script defer src="vendor/leaflet.js"></script>
   <script defer src="vendor/maplibre-gl.js"></script>
   <script defer src="vendor/leaflet-maplibre-gl.js"></script>
@@ -18,10 +18,10 @@
   <script defer src="walk-volume-data.js"></script>
   <script defer src="candidate-evidence.js"></script>
   <script defer src="routing.js?v=walk-grades"></script>
-  <script defer src="grid-access.js?v=residential-approach"></script>
+  <script defer src="grid-access.js?v=grid-diagnosis"></script>
   <script defer src="recommendation-data.js"></script>
-  <script defer src="recommendation.js?v=recommendation-status"></script>
-  <script defer src="app.js?v=recommendation-status"></script>
+  <script defer src="recommendation.js?v=grid-diagnosis"></script>
+  <script defer src="app.js?v=grid-diagnosis"></script>
 </head>
 <body>
   <header class="top">
@@ -143,6 +143,11 @@
             <a href="https://data.seoul.go.kr/dataList/OA-21208/S/1/datasetView.do" target="_blank" rel="noopener">서울시 도보 네트워크</a>
           </p>
           <svg id="coverageRadar" class="coverage-radar" viewBox="0 0 330 246" role="img"></svg>
+          <section class="coverage-diagnosis" aria-labelledby="coverageDiagnosisTitle">
+            <h3 id="coverageDiagnosisTitle">이 격자 진단</h3>
+            <ul id="coverageDiagnosisItems"></ul>
+            <p id="coverageDiagnosisNote" class="routing-note"></p>
+          </section>
           <p id="coverageExplanation" class="routing-note"></p>
           <div class="coverage-service-details">
             <h3 id="coverageServiceTitle"></h3>
@@ -150,7 +155,7 @@
           </div>
           <details class="coverage-method routing-note">
             <summary>대표 서비스 선정 기준</summary>
-            <p>장보기·진료·돌봄처럼 주거지에서 이용하는 일상 활동을 기준으로 분야별 대표 서비스 3종을 정했어요. 같은 종류의 시설이 여러 곳 있어도 1종으로 세어요.</p>
+            <p>장보기·진료·돌봄 등 분야별 대표 서비스를 살펴봐요. 문화·여가는 공원·놀이터, 도서관, 문화시설, 생활체육을 보고 행정·복지에는 경찰시설을 포함해요. 같은 종류의 시설은 여러 곳이 있어도 1종으로 세어요.</p>
             <p>선정과 집계에 참고할 자료
               <a href="https://mas.smc.seoul.kr/attach/record/SEOUL/appendix/a11/A0067623.pdf#page=13" target="_blank" rel="noopener">서울시 보행일상권 계획</a> ·
               <a href="https://kpaj.or.kr/_PR/view/?aidx=30319&amp;bidx=2679" target="_blank" rel="noopener">송혜승·엄선용(2021)</a> ·

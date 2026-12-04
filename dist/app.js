@@ -30,7 +30,9 @@ const COLORS = {
   culture: '#07806b', civic: '#6b5190',
 };
 const HOSPITAL_CARE_LABEL = '병원급 진료';
+const PARK_PLAYGROUND = ['공원·놀이터', ['공원', '놀이터'], true];
 const DEFAULT_SCENARIO_TYPE = 'hospital-care';
+// A third entry prioritizes the service type in the public-service diagnosis.
 const COVERAGE_CATEGORIES = [
   { id: 'shopping', label: '상업', services: [
     ['시장', ['시장']],
@@ -41,6 +43,7 @@ const COVERAGE_CATEGORIES = [
     ['의원급 진료', ['의원', '의원·클리닉', '치과', '치과의원', '한의원']],
     [HOSPITAL_CARE_LABEL, ['병원', '종합병원', '상급종합', '상급종합병원']],
     ['약국', ['약국']],
+    ['보건소·보건지소', ['보건소', '보건지소'], true],
   ] },
   { id: 'education', label: '교육·보육', services: [
     ['학교', ['학교']],
@@ -48,27 +51,32 @@ const COVERAGE_CATEGORIES = [
     ['아동 돌봄', ['돌봄시설']],
   ] },
   { id: 'culture', label: '문화·여가', services: [
-    ['공원·놀이터', ['공원', '놀이터']],
-    ['도서관', ['도서관']],
-    ['생활체육', ['체육시설', '운동시설', '운동장']],
+    PARK_PLAYGROUND,
+    ['도서관', ['도서관'], true],
+    ['문화시설', ['문화시설'], true],
+    ['생활체육', ['체육시설', '운동장'], true],
   ] },
   { id: 'civic', label: '행정·복지', services: [
-    ['주민센터·행정기관', ['주민센터', '행정기관']],
-    ['복지시설', ['복지시설']],
-    ['우체국', ['우체국']],
+    ['주민센터·행정기관', ['주민센터', '행정기관'], true],
+    ['복지시설', ['복지시설'], true],
+    ['경찰시설', ['경찰시설'], true],
+    ['우체국', ['우체국'], true],
   ] },
 ];
-const COVERAGE_MAP_TYPES = new Map(COVERAGE_CATEGORIES.flatMap(({ id, services }) => {
-  const mapServices = services.flatMap(service => service[0] === '공원·놀이터'
-    ? [['공원', ['공원']], ['놀이터', ['놀이터']]] : [service]);
-  if (id === 'health') mapServices.push(['보건소·보건지소', ['보건소', '보건지소']]);
-  return mapServices.map(service => {
+const COVERAGE_MAP_TYPES = new Map(COVERAGE_CATEGORIES.flatMap(({ id, services }) =>
+  services.flatMap(service => service === PARK_PLAYGROUND
+    ? [['공원', ['공원']], ['놀이터', ['놀이터']]] : [service]).map(service => {
     const [label, facilityTypes] = service;
     return [label, { id: 'map:' + label, label, group: id, facilityTypes, services: [service] }];
-  });
-}));
+  })));
+function scenarioTypeFor(label) {
+  return label === HOSPITAL_CARE_LABEL ? DEFAULT_SCENARIO_TYPE : label;
+}
 const SCENARIO_FACILITY_TYPES = new Map(Array.from(COVERAGE_MAP_TYPES, ([label, service]) =>
-  [label === HOSPITAL_CARE_LABEL ? DEFAULT_SCENARIO_TYPE : label, service]));
+  [scenarioTypeFor(label), service]));
+SCENARIO_FACILITY_TYPES.set(PARK_PLAYGROUND[0], {
+  label: PARK_PLAYGROUND[0], group: 'culture', facilityTypes: PARK_PLAYGROUND[1],
+});
 const FACILITY_SERVICE_LABELS = new Map(Array.from(COVERAGE_MAP_TYPES.values()).flatMap(({ label, group, facilityTypes }) =>
   facilityTypes.map(type => [group + '/' + type, label])));
 
@@ -92,7 +100,7 @@ const POPULATION_BANDS = [
 const GRID_ACCESS_STYLES = {
   reached: { label: '15분 이내', color: '#24665d', fillColor: '#66b4a7', fillOpacity: .52 },
   gap: { label: '15분 내 수록 시설 없음', color: '#913c2a', fillColor: '#e88367', fillOpacity: .63 },
-  unknown: { label: '시설 자료 부족', color: '#685a84', fillColor: '#c7bdd8', fillOpacity: .50 },
+  unknown: { label: '시설 경로 산출 불가', color: '#685a84', fillColor: '#c7bdd8', fillOpacity: .50 },
   unlinked: { label: '도로망 미연결', color: '#59616c', fillColor: '#aeb5bf', fillOpacity: .48, dashArray: '3 3' },
   one: { label: '후보 1 신규 도달', color: '#8d6700', fillColor: '#ffda4c', fillOpacity: .66, weight: 2 },
   two: { label: '후보 2 신규 도달', color: '#a64818', fillColor: '#f58a48', fillOpacity: .62, weight: 2 },
@@ -589,7 +597,7 @@ for (const entry of searchPlaces) {
 
 const state = {
   mode: 'reach', transport: 'foot', speeds: { foot: 1.4, bicycle: 11.35 }, group: 'all',
-  avoidStairs: false, coverageType: HOSPITAL_CARE_LABEL, coverageGrid: null,
+  avoidStairs: false, coverageType: '도서관', coverageGrid: null,
   reach: null, found: [],
 };
 const scenario = {
@@ -888,6 +896,56 @@ function renderRadar(axes) {
   }
 }
 
+function diagnosisDistance(meters) {
+  return meters >= 1000 ? (meters / 1000).toLocaleString('ko-KR', { maximumFractionDigits: 1 }) + 'km'
+    : Math.round(meters).toLocaleString('ko-KR') + 'm';
+}
+
+function openDiagnosisScenario(cell, label) {
+  clearRecommendation();
+  clearSuggestedCandidates();
+  scenario.type = byId('scenarioType').value = scenarioTypeFor(label);
+  scenario.origin = { name: '거주 격자 ' + cell.grid_id, point: cell.point, gridId: cell.grid_id };
+  setPlaceInput('scenarioOrigin', scenario.origin);
+  scenario.effect = 'both';
+  setScenarioTarget('one');
+  setMode('scenario');
+  byId('scenarioOrigin').scrollIntoView({ block: 'nearest' });
+}
+
+function renderGridDiagnosis(cell, accessNote) {
+  const list = byId('coverageDiagnosisItems');
+  const note = byId('coverageDiagnosisNote');
+  list.replaceChildren();
+  const { gaps, unresolved } = accessNote ? { gaps: [] }
+    : gridAccess.diagnose(coverageModel, cell.grid_id, COVERAGE_CATEGORIES);
+  note.textContent = accessNote || (gaps.length ? '수록 시설과 등록된 출입구를 기준으로 계산했어요.'
+    : unresolved ? '현재 도로망에서 일부 수록 시설까지의 경로를 확인하기 어려워요.'
+    : '대표 서비스는 모두 15분 안에 도달할 수 있어요.');
+  for (const gap of gaps) {
+    const item = textNode('li', '', 'coverage-diagnosis-item');
+    const heading = textNode('h4', gap.label);
+    const travel = coverageModel.profile.name;
+    const time = travel + ' ' + gridTime(gap.seconds) + ' · 15분 기준보다 ' + gridTime(gap.seconds - MAX_TIME) + ' 초과';
+    item.append(heading, textNode('p', gap.facilityName + '까지 ' + time, 'coverage-diagnosis-time'));
+    if (gap.slopeDelay) {
+      const extra = Math.ceil(gap.seconds) - Math.ceil(gap.flatSeconds);
+      item.append(textNode('p', '같은 경로를 평지로 계산하면 ' + gridTime(gap.flatSeconds) + '예요. 경사를 반영하면 ' + gridTime(extra) + ' 더 걸려요. 약 30m 표고 자료로 계산한 추정치예요.'));
+    }
+    if (gap.detour) {
+      item.append(textNode('p', '직선 ' + diagnosisDistance(gap.directDistance) + '에 비해 도로망 경로는 ' + diagnosisDistance(gap.distance) + '예요.'));
+    }
+    if (!gap.slopeDelay && !gap.detour) {
+      item.append(textNode('p', '가장 빨리 닿는 수록 시설까지 ' + diagnosisDistance(gap.distance) + '를 이동해야 해요.'));
+    }
+    const button = textNode('button', gap.label + ' 후보 보기', 'coverage-diagnosis-action');
+    button.type = 'button';
+    button.addEventListener('click', () => openDiagnosisScenario(cell, gap.label));
+    item.append(button);
+    list.append(item);
+  }
+}
+
 function renderCoverageProfile(emptyMessage) {
   if (coverageOutline) analysisLayer.removeLayer(coverageOutline);
   coverageOutline = null;
@@ -927,13 +985,13 @@ function renderCoverageProfile(emptyMessage) {
   });
   renderRadar(axes);
   const explanation = byId('coverageExplanation');
-  if (kind === 'unlinked') {
-    explanation.textContent = state.transport === 'foot' && state.avoidStairs && walkGridApproaches?.[cell.grid_id]
+  const unlinkedNote = kind !== 'unlinked' ? ''
+    : state.transport === 'foot' && state.avoidStairs && walkGridApproaches?.[cell.grid_id]
       ? '보완한 연결 경로의 계단 유무가 확인되지 않아 이 설정에서는 점수를 계산할 수 없어요.'
       : '이 격자는 도로망에 연결되지 않아 접근성 점수를 계산할 수 없어요.';
-  } else {
-    explanation.textContent = '대표 서비스 중 15분 안에 도달할 수 있는 종류의 비율이에요. —는 자료 부족으로 계산할 수 없는 경우예요.';
-  }
+  explanation.textContent = unlinkedNote ? ''
+    : '대표 서비스 중 15분 안에 도달하는 종류의 비율이에요. —는 수록 출입구로 계산할 수 없는 경우예요.';
+  renderGridDiagnosis(cell, unlinkedNote);
   const { group } = COVERAGE_MAP_TYPES.get(state.coverageType);
   const category = COVERAGE_CATEGORIES.find(item => item.id === group);
   byId('coverageServiceTitle').textContent = category.label + ' 서비스별 도달 여부';
@@ -943,7 +1001,7 @@ function renderCoverageProfile(emptyMessage) {
     const seconds = times?.[position];
     const reached = Number.isFinite(seconds);
     const status = kind === 'unlinked' ? '도로망 미연결'
-      : !times ? '시설 자료 부족'
+      : !times ? '시설 경로 산출 불가'
       : reached ? '충족 · ' + gridTime(seconds) : '15분 내 도달 없음';
     details.append(textNode('dt', label), textNode('dd', status, reached ? 'coverage-service-reached' : ''));
   }
@@ -1102,7 +1160,7 @@ function loadParcels() {
 }
 
 function recommendationKey() {
-  return JSON.stringify([scenario.origin?.point, scenario.type, scenario.one?.point, scenario.two?.point,
+  return JSON.stringify([scenario.origin?.point, scenario.origin?.gridId, scenario.type, scenario.one?.point, scenario.two?.point,
     state.transport, state.speeds.foot, state.speeds.bicycle, state.avoidStairs]);
 }
 
@@ -1137,7 +1195,7 @@ async function recommendCandidates() {
   }
   if (place !== scenario.origin) selectPlace('scenarioOrigin', place, false);
   const model = activeRouting();
-  const start = model.bounds.contains(place.point) && startFor(model.network, model.access, place);
+  const start = scenarioStart(model, place);
   if (!start) {
     showRecommendationStatus('검토할 지점을 현재 도로망에 연결할 수 없어요.');
     return;
@@ -1323,12 +1381,19 @@ function scenarioRow(slot, detail, result) {
   return item;
 }
 
-function drawScenarioPath(slot, result) {
+function scenarioStart(model, place) {
+  if (!model.bounds.contains(place.point)) return null;
+  return place.gridId ? gridAccess.originFor(model, place.gridId) : startFor(model.network, model.access, place);
+}
+
+function drawScenarioPath(slot, result, start) {
   const { color, dashArray } = scenarioStyles[slot];
-  if (slot === 'one') L.polyline(result.path, {
+  const approach = start.residentialApproach?.path;
+  const path = approach ? approach.concat(result.path) : result.path;
+  if (slot === 'one') L.polyline(path, {
     renderer: overlay, color: '#6a4c00', weight: 7, opacity: .86, interactive: false,
   }).addTo(paths);
-  L.polyline(result.path, { renderer: overlay, color, dashArray, weight: 5, opacity: .92, interactive: false }).addTo(paths);
+  L.polyline(path, { renderer: overlay, color, dashArray, weight: 5, opacity: .92, interactive: false }).addTo(paths);
 }
 
 function renderScenario(fit = false) {
@@ -1357,20 +1422,20 @@ function renderScenario(fit = false) {
   renderScenarioEffects();
   renderCandidateComparison(benefits);
   const origin = endMarker(scenario.origin);
-  const start = bounds.contains(scenario.origin.point) && startFor(network, access, scenario.origin);
+  const start = scenarioStart(model, scenario.origin);
   if (!start) {
     list.append(textNode('li', '출발지를 현재 이동 조건의 도로망에 연결할 수 없어요. 다른 출발지를 선택해 주세요.', 'scenario-empty'));
     if (fit) map.setView(scenario.origin.point, 15, { animate: false });
     return;
   }
-  origin.setLatLng(start.point);
+  origin.setLatLng(start.residentialApproach?.path[0] ?? start.point);
   const search = routing.explore(network, start, speed, Infinity, walkingSpeed);
   const nearest = nearestScenarioFacility(network, search, existing);
   const baseline = nearest && routing.route(network, search, nearest.access);
   const points = [start.point];
   if (baseline) {
     const { facility } = nearest;
-    drawScenarioPath('current', baseline);
+    drawScenarioPath('current', baseline, start);
     const marker = endMarker({ ...facility, point: nearest.access.point }, 'scenario-current', '현재');
     const detail = textNode('div', '', 'place-detail');
     detail.append(textNode('strong', facility.name));
@@ -1393,7 +1458,7 @@ function renderScenario(fit = false) {
       list.append(scenarioRow(slot, place + '가상 출입구에 연결되는 경로가 없어요.'));
       continue;
     }
-    drawScenarioPath(slot, proposed);
+    drawScenarioPath(slot, proposed, start);
     points.push(...proposed.path);
     const threshold = proposed.seconds <= MAX_TIME
       ? (!baseline || baseline.seconds > MAX_TIME ? '새로 15분 이내' : '15분 이내')
@@ -1467,10 +1532,14 @@ function choices(query) {
 }
 
 const selections = {};
-function selectPlace(field, entry, pan = true) {
+function setPlaceInput(field, entry) {
   byId(field).value = entry.name;
   selections[field] = { text: entry.name, entry };
   byId(field === 'placeSearch' ? 'placeOptions' : 'scenarioOriginOptions').hidden = true;
+}
+
+function selectPlace(field, entry, pan = true) {
+  setPlaceInput(field, entry);
   if (field === 'placeSearch') {
     state.reach = entry;
     if (pan) map.setView(entry.point, Math.max(map.getZoom(), 15), { animate: false });
