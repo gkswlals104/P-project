@@ -21,8 +21,9 @@ const walkGrades = Array.isArray(walkGradeData?.grades)
   && walkGradeData.grades.length === data.edges.length
   && walkGradeData.signature === routing.networkSignature(data.nodes, data.edges)
   ? walkGradeData.grades : undefined;
+const WALK_ELEVATION_NOTE = '관악구 안은 5m 격자, 구 밖은 보정한 AWS 약 30m 표고를 사용해요.';
 byId('walkSlopeNote').textContent = walkGrades
-  ? '구간별 오르막·내리막을 반영해 도보시간을 추정해요. 표고 해상도 약 30m.'
+  ? `구간별 오르막·내리막을 반영해 도보시간을 추정해요. ${WALK_ELEVATION_NOTE}`
   : '현재 도로망에 맞는 경사 자료가 없어 일정한 보행 속도로 계산해요.';
 
 const COLORS = {
@@ -930,7 +931,8 @@ function renderGridDiagnosis(cell, accessNote) {
     item.append(heading, textNode('p', gap.facilityName + '까지 ' + time, 'coverage-diagnosis-time'));
     if (gap.slopeDelay) {
       const extra = Math.ceil(gap.seconds) - Math.ceil(gap.flatSeconds);
-      item.append(textNode('p', '같은 경로를 평지로 계산하면 ' + gridTime(gap.flatSeconds) + '예요. 경사를 반영하면 ' + gridTime(extra) + ' 더 걸려요. 약 30m 표고 자료로 계산한 추정치예요.'));
+      const slopeNote = `같은 경로를 평지로 계산하면 ${gridTime(gap.flatSeconds)}예요. 경사를 반영하면 ${gridTime(extra)} 더 걸리는 것으로 추정돼요.`;
+      item.append(textNode('p', `${slopeNote} ${WALK_ELEVATION_NOTE}`));
     }
     if (gap.detour) {
       item.append(textNode('p', '직선 ' + diagnosisDistance(gap.directDistance) + '에 비해 도로망 경로는 ' + diagnosisDistance(gap.distance) + '예요.'));
