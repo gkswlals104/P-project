@@ -102,7 +102,7 @@ const GRID_ACCESS_STYLES = {
   reached: { label: '15분 이내', color: '#24665d', fillColor: '#66b4a7', fillOpacity: .52 },
   gap: { label: '15분 내 수록 시설 없음', color: '#913c2a', fillColor: '#e88367', fillOpacity: .63 },
   unknown: { label: '시설 경로 산출 불가', color: '#685a84', fillColor: '#c7bdd8', fillOpacity: .50 },
-  unlinked: { label: '도로망 미연결', color: '#59616c', fillColor: '#aeb5bf', fillOpacity: .48, dashArray: '3 3' },
+  unlinked: { label: '도로망 연결 미확인', color: '#59616c', fillColor: '#aeb5bf', fillOpacity: .48, dashArray: '3 3' },
   one: { label: '후보 1 신규 도달', color: '#8d6700', fillColor: '#ffda4c', fillOpacity: .66, weight: 2 },
   two: { label: '후보 2 신규 도달', color: '#a64818', fillColor: '#f58a48', fillOpacity: .62, weight: 2 },
   shared: { label: '두 후보 공통', color: '#9b4a19', fillColor: '#ffe283', fillOpacity: .71, weight: 2 },
@@ -246,7 +246,11 @@ function showGridAnalysis(title = '', rows = [], kinds = []) {
 
   analysisRenderer ??= canvasInPane('gridAnalysis', 361, .2);
   const grouped = new Map(kinds.map(kind => [kind, []]));
-  for (const { kind, cell } of rows) grouped.get(kind).push([cell.ring]);
+  let unlinkedPopulation = 0;
+  for (const { kind, cell } of rows) {
+    grouped.get(kind).push([cell.ring]);
+    if (kind === 'unlinked') unlinkedPopulation += cell.population ?? 0;
+  }
   legend.replaceChildren(textNode('strong', title));
   for (const [kind, polygons] of grouped) {
     const { label, ...style } = GRID_ACCESS_STYLES[kind];
@@ -263,7 +267,8 @@ function showGridAnalysis(title = '', rows = [], kinds = []) {
     swatch.style.backgroundColor = style.fillColor;
     swatch.style.border = (style.weight || 1) + 'px ' + (style.dashArray ? 'dashed ' : 'solid ') + style.color;
     swatch.setAttribute('aria-hidden', 'true');
-    item.append(swatch, textNode('span', label));
+    const legendLabel = kind === 'unlinked' ? label + ' · ' + people(unlinkedPopulation) : label;
+    item.append(swatch, textNode('span', legendLabel));
     legend.append(item);
   }
 }
@@ -990,7 +995,7 @@ function renderCoverageProfile(emptyMessage) {
   const unlinkedNote = kind !== 'unlinked' ? ''
     : state.transport === 'foot' && state.avoidStairs && walkGridApproaches?.[cell.grid_id]
       ? '보완한 연결 경로의 계단 유무가 확인되지 않아 이 설정에서는 점수를 계산할 수 없어요.'
-      : '이 격자는 도로망에 연결되지 않아 접근성 점수를 계산할 수 없어요.';
+      : '이 격자에서 도로망까지 통행 가능한 연결 경로를 확인하지 못했어요. 이 격자의 인구는 접근성 집계에서 제외해요.';
   explanation.textContent = unlinkedNote ? ''
     : '대표 서비스 중 15분 안에 도달하는 종류의 비율이에요. —는 수록 출입구로 계산할 수 없는 경우예요.';
   renderGridDiagnosis(cell, unlinkedNote);
@@ -1002,7 +1007,7 @@ function renderCoverageProfile(emptyMessage) {
   for (const { label, times } of gridAccess.coverage(coverageModel, category).services) {
     const seconds = times?.[position];
     const reached = Number.isFinite(seconds);
-    const status = kind === 'unlinked' ? '도로망 미연결'
+    const status = kind === 'unlinked' ? GRID_ACCESS_STYLES.unlinked.label
       : !times ? '시설 경로 산출 불가'
       : reached ? '충족 · ' + gridTime(seconds) : '15분 내 도달 없음';
     details.append(textNode('dt', label), textNode('dd', status, reached ? 'coverage-service-reached' : ''));
@@ -1076,8 +1081,8 @@ function renderPopulationImpact(model, existing, candidates) {
     effects.set(slot, highlighted);
     addResult(label + ' 추가', benefit.after, benefit.newlyCovered);
   }
-  note.textContent = '후보를 한 곳씩 추가한 결과예요. 2024년 100m 격자 중심과 수록 시설 출입구를 도로망으로 연결해 추정했어요. 값이 없는 격자'
-    + (disconnected ? '와 도로망에 연결되지 않은 ' + people(disconnected) : '')
+  note.textContent = '후보를 한 곳씩 추가한 결과예요. 2024년 100m 거주 격자의 대표 출발점에서 수록 시설 출입구까지의 시간을 추정했어요. 값이 없는 격자'
+    + (disconnected ? '와 도로망 연결을 확인하지 못한 주민 ' + people(disconnected) : '')
     + '는 집계에서 제외했어요.';
   return { benefits, effects };
 }

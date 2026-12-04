@@ -103,7 +103,7 @@
       const origin = originFor(model, gridId);
       if (!origin) return { gaps: [], unresolved: true };
       const { network, access, speed, walkingSpeed } = model;
-      const cell = cells[indexByGrid.get(gridId)];
+      const startPoint = origin.residentialApproach?.path[0] ?? origin.point;
       let unresolved = false;
       const pending = [];
       for (const category of categories) {
@@ -132,7 +132,7 @@
         }
         if (!best) { unresolved = true; continue; }
         if (best.seconds <= limit) continue;
-        const directDistance = routing.meters(cell.point, best.entrance.point);
+        const directDistance = routing.meters(startPoint, best.entrance.point);
         // Walking uses one flat speed. Distance includes both connectors and any residential approach.
         const flatSeconds = network.forwardFactors && speed === walkingSpeed ? best.distance / speed : undefined;
         const slopeDelay = flatSeconds <= limit ? best.seconds - flatSeconds : 0;
