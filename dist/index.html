@@ -14,14 +14,14 @@
   <script defer src="map-data.js?v=facility-dedup"></script>
   <script defer src="walk-grade-data.js?v=dem-5m-refined"></script>
   <script defer src="population-data.js"></script>
-  <script defer src="grid-walk-access-data.js?v=residential-access"></script>
+  <script defer src="grid-walk-access-data.js?v=gwangsin-roadview"></script>
   <script defer src="walk-volume-data.js"></script>
   <script defer src="candidate-evidence.js"></script>
   <script defer src="routing.js?v=walk-grades"></script>
   <script defer src="grid-access.js?v=residential-access"></script>
   <script defer src="recommendation-data.js"></script>
   <script defer src="recommendation.js?v=site-alternative"></script>
-  <script defer src="app.js?v=residential-access"></script>
+  <script defer src="app.js?v=gwangsin-roadview"></script>
 </head>
 <body>
   <header class="top">
@@ -141,6 +141,7 @@
             주거지 근처 보행망의 대표 지점을 출발점으로 적용했어요. 점선으로 표시한 연결 경로
             <strong id="coverageApproachLength"></strong>의 이동시간도 포함해요.
             <a href="https://data.seoul.go.kr/dataList/OA-21208/S/1/datasetView.do" target="_blank" rel="noopener">서울시 도보 네트워크</a>
+            <a id="coverageApproachRoadview" href="https://map.kakao.com/" target="_blank" rel="noopener" hidden>연결로 로드뷰</a>
           </p>
           <svg id="coverageRadar" class="coverage-radar" viewBox="0 0 330 246" role="img"></svg>
           <section class="coverage-diagnosis" aria-labelledby="coverageDiagnosisTitle">

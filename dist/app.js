@@ -972,6 +972,9 @@ function renderCoverageProfile(emptyMessage) {
   ]).addTo(analysisLayer);
   const accessNote = byId('coverageResidentialApproach');
   accessNote.hidden = !residentialApproach;
+  const roadview = byId('coverageApproachRoadview');
+  roadview.hidden = !residentialApproach?.roadviewUrl;
+  if (residentialApproach?.roadviewUrl) roadview.href = residentialApproach.roadviewUrl;
   if (residentialApproach) {
     L.polyline(residentialApproach.path, {
       renderer: analysisRenderer, color: '#123e73', weight: 4, dashArray: '5 5', interactive: false,
