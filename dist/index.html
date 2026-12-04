@@ -20,8 +20,8 @@
   <script defer src="routing.js?v=walk-grades"></script>
   <script defer src="grid-access.js?v=grid-diagnosis"></script>
   <script defer src="recommendation-data.js"></script>
-  <script defer src="recommendation.js?v=grid-diagnosis"></script>
-  <script defer src="app.js?v=dem-5m"></script>
+  <script defer src="recommendation.js?v=site-alternative"></script>
+  <script defer src="app.js?v=site-alternative"></script>
 </head>
 <body>
   <header class="top">
@@ -77,7 +77,7 @@
           </select>
           <div class="recommendation-controls">
             <button type="button" class="go" id="recommendCandidates" aria-describedby="recommendationNote">후보 추천</button>
-            <p id="recommendationNote" class="routing-note">후보 1은 검토 지역의 신규 수혜 인구로, 후보 2는 후보 1의 수혜에 포함되지 않는 주민 수로 비교해요. 후보 간 직선거리 250m 이상을 우선해요.</p>
+            <p id="recommendationNote" class="routing-note">후보 1은 검토 지역의 신규 수혜 인구로 비교해요. 후보 2는 다른 주민에게도 혜택을 주는 부지를 우선하고, 그런 곳이 없으면 대체 부지를 찾아요. 후보 간 직선거리 250m 이상을 우선해요.</p>
             <p id="recommendationStatus" class="routing-note" role="status" hidden></p>
           </div>
           <div class="scenario-pickers" role="group" aria-label="지도에 지정할 위치">

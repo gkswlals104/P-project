@@ -1258,12 +1258,15 @@ async function recommendCandidates() {
     recommendationContext = recommendationKey();
     setScenarioTarget('one');
     renderScenario(true);
-    let pairStatus = ' 검토 지역에서 후보 1과 다른 주민에게 혜택을 주는 두 번째 부지를 찾지 못했어요.';
+    let pairStatus = ' 추천 조건을 충족하는 두 번째 부지를 찾지 못했어요.';
     if (two) {
       const separation = '약 ' + Math.round(two.separationM).toLocaleString('ko-KR') + 'm';
-      pairStatus = two.separationM < preferredSeparationM
-        ? ' 후보 2는 인근 대체 부지예요. 가상 출입구 사이 직선거리 ' + separation + '예요.'
-        : ' 두 후보의 가상 출입구 사이 직선거리 ' + separation + '예요.';
+      const separationNote = ' 두 후보의 가상 출입구 사이 직선거리는 ' + separation + '예요.';
+      let alternativeNote = two.separationM < preferredSeparationM ? ' 후보 2는 인근 대체 부지예요.' : '';
+      if (two.exclusiveLocal === 0) {
+        alternativeNote = ' 후보 2는 대체 부지예요. 검토 지역에서 후보 2의 신규 수혜 주민은 모두 후보 1의 신규 수혜에 포함돼요.';
+      }
+      pairStatus = alternativeNote + separationNote;
     }
     showRecommendationStatus('자동 추천 ' + recommendations.length + '곳 · 검토 지역 사각지대 인구 '
       + people(regionalPopulation) + ' · 대지 ' + minArea.toLocaleString('ko-KR') + '㎡ 이상 검토.' + pairStatus);

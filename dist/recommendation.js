@@ -92,12 +92,12 @@
         if (candidate.pnu === first.pnu) continue;
         const exclusiveLocal = candidate.localGrids.reduce((sum, cell) =>
           firstGrids.has(cell.grid_id) ? sum : sum + cell.population, 0);
-        if (exclusiveLocal === 0) continue;
         const separationM = routing.meters(first.point, candidate.point);
         alternatives.push({ ...candidate, exclusiveLocal, separationM });
       }
       alternatives.sort((a, b) =>
-        Number(b.separationM >= PREFERRED_SEPARATION_M) - Number(a.separationM >= PREFERRED_SEPARATION_M)
+        Number(b.exclusiveLocal > 0) - Number(a.exclusiveLocal > 0)
+        || Number(b.separationM >= PREFERRED_SEPARATION_M) - Number(a.separationM >= PREFERRED_SEPARATION_M)
         || b.exclusiveLocal - a.exclusiveLocal || rankOrder(a, b));
       const second = alternatives.find(matchesParcel);
       if (second) {
