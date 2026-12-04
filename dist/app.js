@@ -2,7 +2,11 @@
 
 const data = window.GWANAK_DATA;
 const populationData = window.GWANAK_POPULATION;
-const walkGridApproaches = window.GWANAK_GRID_WALK_ACCESS;
+const walkGridApproaches = window.GWANAK_GRID_WALK_ACCESS ?? {};
+const stairFreeGridApproaches = Object.fromEntries(
+  Object.entries(walkGridApproaches).filter(([, path]) => path.stairsFree)
+);
+const bicycleGridApproaches = window.GWANAK_GRID_BICYCLE_ACCESS;
 const walkVolume = window.GWANAK_WALK_VOLUME;
 const recommendationData = window.GWANAK_RECOMMENDATION_DATA;
 const candidateData = window.CandidateEvidence.create(walkVolume);
@@ -622,7 +626,8 @@ function activeRouting() {
     facility, facility.entrances.map(point => routing.snap(network, point, GATE_SNAP_M)).filter(Boolean),
   ]));
   const speed = bicycle ? state.speeds.bicycle / 3.6 : state.speeds.foot;
-  const residentialApproaches = bicycle || state.avoidStairs ? undefined : walkGridApproaches;
+  const walkingApproaches = state.avoidStairs ? stairFreeGridApproaches : walkGridApproaches;
+  const residentialApproaches = bicycle ? bicycleGridApproaches : walkingApproaches;
   return { profile, network, access, bounds, speed, residentialApproaches,
     walkingSpeed: bicycle ? Math.min(state.speeds.foot, speed) : speed };
 }
@@ -976,6 +981,14 @@ function renderCoverageProfile(emptyMessage) {
   roadview.hidden = !residentialApproach?.roadviewUrl;
   if (residentialApproach?.roadviewUrl) roadview.href = residentialApproach.roadviewUrl;
   if (residentialApproach) {
+    byId('coverageApproachSeoul').hidden = !residentialApproach.seoulLinkIds?.length;
+    const osm = byId('coverageApproachOsm');
+    const osmWay = residentialApproach.osmWayIds?.[0];
+    osm.hidden = !osmWay;
+    if (osmWay) osm.href = 'https://www.openstreetmap.org/way/' + osmWay;
+    byId('coverageApproachTiming').textContent = state.transport === 'bicycle'
+      ? '구간은 자전거를 끌고 가는 시간으로 계산해요.'
+      : '구간의 이동시간도 포함해요.';
     L.polyline(residentialApproach.path, {
       renderer: analysisRenderer, color: '#123e73', weight: 4, dashArray: '5 5', interactive: false,
     }).addTo(coverageOutline);
@@ -996,8 +1009,8 @@ function renderCoverageProfile(emptyMessage) {
   renderRadar(axes);
   const explanation = byId('coverageExplanation');
   const unlinkedNote = kind !== 'unlinked' ? ''
-    : state.transport === 'foot' && state.avoidStairs && walkGridApproaches?.[cell.grid_id]
-      ? '보완한 연결 경로의 계단 유무가 확인되지 않아 이 설정에서는 점수를 계산할 수 없어요.'
+    : state.transport === 'foot' && state.avoidStairs && !stairFreeGridApproaches[cell.grid_id] && walkGridApproaches[cell.grid_id]
+      ? '계단 없이 도보망까지 닿는 경로를 확인하지 못했어요. 이 격자의 인구는 접근성 집계에서 제외해요.'
       : '이 격자에서 도로망까지 통행 가능한 연결 경로를 확인하지 못했어요. 이 격자의 인구는 접근성 집계에서 제외해요.';
   explanation.textContent = unlinkedNote ? ''
     : '대표 서비스 중 15분 안에 도달하는 종류의 비율이에요. —는 수록 출입구로 계산할 수 없는 경우예요.';
