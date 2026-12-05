@@ -12,6 +12,7 @@
   <script defer src="vendor/maplibre-gl.js"></script>
   <script defer src="vendor/leaflet-maplibre-gl.js"></script>
   <script defer src="map-data.js?v=facility-dedup"></script>
+  <script defer src="place-search-data.js?v=gwanak-place-index"></script>
   <script defer src="walk-grade-data.js?v=dem-5m-refined"></script>
   <script defer src="population-data.js"></script>
   <script defer src="grid-walk-access-data.js?v=mapped-links"></script>
@@ -21,7 +22,7 @@
   <script defer src="grid-access.js?v=mapped-links"></script>
   <script defer src="recommendation-data.js"></script>
   <script defer src="recommendation.js?v=site-alternative"></script>
-  <script defer src="app.js?v=mapped-links"></script>
+  <script defer src="app.js?v=gwanak-place-index"></script>
 </head>
 <body>
   <header class="top">
@@ -54,7 +55,7 @@
         <form id="reachForm" class="mode-form">
           <label for="placeSearch">출발 위치</label>
           <div class="input-line">
-            <input id="placeSearch" type="search" placeholder="시설명이나 주소 검색" autocomplete="off" aria-controls="placeOptions">
+            <input id="placeSearch" type="search" placeholder="아파트·시설명이나 주소 검색" autocomplete="off" aria-controls="placeOptions">
             <button type="submit" class="go">검색</button>
           </div>
           <div id="placeOptions" class="suggestions" hidden></div>
@@ -66,7 +67,7 @@
           </div>
             <div class="scenario-origin-field">
             <div class="input-line">
-              <input id="scenarioOrigin" type="search" placeholder="시설명이나 주소 검색" autocomplete="off" aria-controls="scenarioOriginOptions">
+              <input id="scenarioOrigin" type="search" placeholder="아파트·시설명이나 주소 검색" autocomplete="off" aria-controls="scenarioOriginOptions">
               <button type="submit" class="go">검색</button>
             </div>
             <div id="scenarioOriginOptions" class="suggestions" hidden></div>

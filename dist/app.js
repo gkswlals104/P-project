@@ -595,10 +595,22 @@ for (const [name, lat, lon] of [...data.addresses, ...data.bicycle.addresses]) {
   distinctAddresses.add(name);
   searchPlaces.push({ name, point: [lat, lon], address: '', caption: '지도 위치' });
 }
+for (const entry of window.GWANAK_SEARCH_PLACES ?? []) {
+  const aliases = new Set(entry.aliases);
+  if (entry.kind === '아파트 단지' || entry.kind === '공동주택') {
+    for (const name of [entry.name, ...aliases]) {
+      if (/아파트$/.test(name)) aliases.add(name.replace(/\s*아파트$/, ''));
+      else if (entry.kind === '아파트 단지') aliases.add(name + '아파트');
+    }
+  }
+  if (entry.address) aliases.add('서울특별시 관악구 ' + entry.address);
+  const caption = [entry.kind, entry.address].filter(Boolean).join(' · ');
+  searchPlaces.push({ ...entry, aliases: [...aliases], caption, searchPlace: true });
+}
 searchPlaces.unshift({ name: '신림역 4번 출구', point: data.start, address: '', caption: '지하철 출입구' });
 
 function normalize(value) {
-  return String(value || '').toLowerCase().replace(/[\s·.,()-]/g, '');
+  return String(value || '').normalize('NFC').toLowerCase().replace(/[\s·.,()-]/g, '');
 }
 for (const entry of searchPlaces) {
   entry.nameKey = normalize(entry.name);
@@ -684,7 +696,27 @@ function timeTo(network, search, entrances) {
   return best;
 }
 
+function searchedPlaceOrigin(network, place) {
+  const mode = state.transport === 'bicycle' ? 'bicycle' : state.avoidStairs ? 'stairs' : 'foot';
+  const entries = place.entrances?.[mode] ?? [];
+  const housing = place.kind === '아파트 단지' || place.kind === '공동주택';
+  const points = !entries.length && !housing && place.osm?.startsWith('node/') ? [place.point] : entries;
+  let nearest = null;
+  let nearestDistance = Infinity;
+  for (const point of points) {
+    const snap = routing.snap(network, point, 1);
+    if (!snap) continue;
+    const distance = routing.meters(point, place.point);
+    if (distance < nearestDistance) {
+      nearest = snap;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
 function startFor(network, access, place) {
+  if (place.searchPlace) return searchedPlaceOrigin(network, place);
   if (place.entrance) return routing.snap(network, place.point, GATE_SNAP_M);
   if (place.facility?.accessRecords) return access.get(place.facility)?.[0];
   return routing.snap(network, place.point, ORIGIN_SNAP_M);
@@ -821,13 +853,19 @@ function renderReach() {
     return;
   }
   if (!start || !bounds.contains(state.reach.point)) {
-    message(state.avoidStairs && bounds.contains(state.reach.point)
+    message(state.reach.searchPlace
+      ? '지도에서 장소를 찾았어요. 이 이동 조건의 진입로가 확인되지 않아, 실제 출입구를 지도에서 찍으면 계산할 수 있어요.'
+      : state.avoidStairs && bounds.contains(state.reach.point)
       ? '이 위치에서 계단을 피할 수 있는 연결로를 찾지 못했어요. 다른 출발점을 선택해 주세요.'
       : '이 위치에서 ' + profile.name + '로 연결할 길을 찾지 못했어요. 지도에 보이는 길 가까이를 눌러 주세요.');
     showFacilities();
     return;
   }
   marker.setLatLng(start.point);
+  if (state.reach.searchPlace && state.reach.entrances) {
+    marker.bindTooltip(textNode('div', state.reach.name + ' · 지도에 기록된 단지 진입로 기준'),
+      { direction: 'top', offset: [0, -5], className: 'selected-map-tooltip' });
+  }
   const search = routing.explore(network, start, speed, MAX_TIME, walkingSpeed);
   for (const [time, color, weight] of [[900, '#b07b38', 3.7], [600, '#2e8eaf', 4.0], [300, '#087e70', 4.6]]) {
     L.polyline(routing.reachable(network, search, time), {
@@ -1470,7 +1508,10 @@ function renderScenario(fit = false) {
   const origin = endMarker(scenario.origin);
   const start = scenarioStart(model, scenario.origin);
   if (!start) {
-    list.append(textNode('li', '출발지를 현재 이동 조건의 도로망에 연결할 수 없어요. 다른 출발지를 선택해 주세요.', 'scenario-empty'));
+    const prompt = scenario.origin.searchPlace
+      ? '장소는 찾았어요. 현재 이동 조건으로 확인된 진입로가 없어 실제 출입구를 지도에서 선택해 주세요.'
+      : '출발지를 현재 이동 조건의 도로망에 연결할 수 없어요. 다른 출발지를 선택해 주세요.';
+    list.append(textNode('li', prompt, 'scenario-empty'));
     if (fit) map.setView(scenario.origin.point, 15, { animate: false });
     return;
   }
@@ -1560,11 +1601,13 @@ function setMode(mode) {
 
 function choices(query) {
   const key = normalize(query);
+  const localKey = key.replace(/^(?:서울(?:특별시)?)?관악구(?=.)/, '');
   if (!key) return [];
   const exact = [], starts = [], others = [];
   for (const entry of searchPlaces) {
     if (state.transport === 'foot' && !walkingBounds.contains(entry.point)) continue;
-    if (entry.nameKey === key || entry.addressKey === key || entry.aliasKeys.includes(key)) exact.push(entry);
+    if (entry.nameKey === key || entry.addressKey === key || entry.aliasKeys.includes(key)
+        || (entry.addressKey && entry.addressKey === localKey)) exact.push(entry);
     else if (entry.nameKey.startsWith(key) || entry.aliasKeys.some(alias => alias.startsWith(key))) starts.push(entry);
     else if (entry.nameKey.includes(key) || entry.addressKey.includes(key) || entry.aliasKeys.some(alias => alias.includes(key))) others.push(entry);
   }
