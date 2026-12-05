@@ -71,6 +71,30 @@
     return Math.exp(3.5 * (Math.abs(grade / 1000 + 0.05) - 0.05));
   }
 
+  function withBicycleWalkLinks(data, links) {
+    if (!links.length) return data;
+    const indices = new Map();
+    for (const [index, point] of data.nodes.entries()) {
+      const key = point.join(',');
+      indices.set(key, indices.has(key) ? -1 : index);
+    }
+    const nodes = data.nodes.slice();
+    const edges = data.edges.slice();
+    for (const { path } of links) {
+      const from = indices.get(path[0].join(','));
+      const to = indices.get(path.at(-1).join(','));
+      // The recorded footway must meet distinct, unambiguous nodes in the current network.
+      if (!(from >= 0) || !(to >= 0) || from === to) continue;
+      const inner = path.slice(1, -1).map(point => nodes.push(point) - 1);
+      const route = [from, ...inner, to];
+      for (let i = 1; i < route.length; i++) {
+        const a = route[i - 1], b = route[i];
+        edges.push([a, b, meters(nodes[a], nodes[b]), 3 | DISMOUNT]);
+      }
+    }
+    return { ...data, nodes, edges };
+  }
+
   function makeNetwork(nodes, edges, { avoidStairs = false, grades } = {}) {
     const excludedFlags = avoidStairs ? STEPS : 0;
     const forwardFactors = grades && Float64Array.from(grades, toblerTimeFactor);
@@ -318,7 +342,7 @@
     };
   }
 
-  const api = { meters, networkSignature, makeNetwork, snap, explore, reachable, arrive, route, timesToDestinations };
+  const api = { meters, networkSignature, withBicycleWalkLinks, makeNetwork, snap, explore, reachable, arrive, route, timesToDestinations };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.WalkRouting = api;
 })(globalThis);

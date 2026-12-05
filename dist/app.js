@@ -119,9 +119,10 @@ const WALK_BANDS = [
   { min: 1, label: '1–499건', color: '#9a748a', weight: 2, dash: [0.5, 5.5] },
 ];
 const WALK_OPACITY = .92;
+const bicycleData = routing.withBicycleWalkLinks(data.bicycle, window.GWANAK_BICYCLE_WALK_LINKS ?? []);
 const profiles = {
   foot: { name: '도보', label: '평지 기준 보행 속도', min: 0.8, max: 1.8, step: 0.1, digits: 1, unit: 'm/s', data },
-  bicycle: { name: '자전거', label: '자전거 속도', min: 8, max: 15, step: 0.05, digits: 2, unit: 'km/h', data: data.bicycle },
+  bicycle: { name: '자전거', label: '자전거 속도', min: 8, max: 15, step: 0.05, digits: 2, unit: 'km/h', data: bicycleData },
 };
 const scenarioStyles = {
   current: { label: '현재', color: '#536473', dashArray: '7 7' },
@@ -1761,7 +1762,7 @@ for (const button of transportButtons) {
     byId('resultsTitle').textContent = profile.name + ' 15분 내 생활시설';
     byId('mapLegend').setAttribute('aria-label', profile.name + ' 시간 범례');
     if (bicycle) {
-      const { nodes, edges } = data.bicycle;
+      const { nodes, edges } = profile.data;
       bicycleRoads ??= L.polyline(edges.map(([u, v]) => [nodes[u], nodes[v]]), roadStyle);
       fallback.removeLayer(walkingRoads);
       fallback.addLayer(bicycleRoads);

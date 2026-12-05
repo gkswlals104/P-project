@@ -16,11 +16,11 @@
       if (!originCache.has(network)) {
         const origins = cells.map(({ grid_id, point, population }) => {
           const origin = routing.snap(network, point, snapDistance);
-          const approach = residentialApproaches?.[grid_id];
-          if (origin || !approach || !(population > 0)) return origin;
+          const approach = population > 0 ? residentialApproaches?.[grid_id] : null;
+          if (!approach || (origin && !approach.preferApproach)) return origin;
           const join = routing.snap(network, approach.path.at(-1), 1);
           // Charge the mapped approach leg before entering the main road network.
-          return join && { ...join, distance: approach.distanceM + join.distance, residentialApproach: approach };
+          return join ? { ...join, distance: approach.distanceM + join.distance, residentialApproach: approach } : origin;
         });
         originCache.set(network, origins);
       }
