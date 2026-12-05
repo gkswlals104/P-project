@@ -620,7 +620,7 @@ for (const entry of searchPlaces) {
 
 const state = {
   mode: 'reach', transport: 'foot', speeds: { foot: 1.4, bicycle: 11.35 }, group: 'all',
-  avoidStairs: false, coverageType: '도서관', coverageGrid: null,
+  avoidStairs: false, coverageType: '도서관', coverageGrid: null, coverageLocation: null,
   reach: null, found: [],
 };
 const scenario = {
@@ -1022,6 +1022,9 @@ function renderCoverageProfile(emptyMessage) {
   const profile = byId('coverageProfile');
   const note = byId('coverageNote');
   const row = analysisByGrid.get(state.coverageGrid);
+  const picker = byId('coverageGridChoice');
+  picker.value = state.coverageGrid ?? '';
+  if (picker.selectedIndex === -1) picker.value = '';
   profile.hidden = !row;
   note.hidden = Boolean(row);
   if (!row) {
@@ -1104,7 +1107,64 @@ function renderCoverage() {
   const kinds = ['reached', 'gap', 'unknown', 'unlinked'];
   const visibleKinds = new Set(Array.from(rows.values(), row => row.kind));
   showGridAnalysis(label + ' 15분 접근성', [...rows.values()], kinds.filter(kind => visibleKinds.has(kind)));
+  const related = state.coverageLocation?.cells ?? [];
+  if (related.length) {
+    L.polygon(related.map(cell => [cell.ring]), {
+      renderer: analysisRenderer, color: '#7442a6', weight: 2.5, dashArray: '4 3',
+      fill: false, interactive: false,
+    }).addTo(analysisLayer);
+  }
   renderCoverageProfile(rows.size ? undefined : '거주 인구가 확인된 격자가 없어요.');
+}
+
+function updateCoverageSearchResult() {
+  const location = state.coverageLocation;
+  const result = byId('coverageSearchResult');
+  result.hidden = !location;
+  if (!location) return;
+  const { place, cells, hasFootprint } = location;
+  byId('coverageLocationNote').textContent = cells.length
+    ? (hasFootprint ? '겹치는 거주 격자 ' + cells.length.toLocaleString('ko-KR') + '개'
+      + (cells.length > 1 ? ' · 보라색 점선' : '') : '대표 위치가 속한 거주 격자 1개')
+    : (hasFootprint ? '이 장소와 겹치는 거주 격자를 확인하지 못했어요.'
+      : '이 장소의 대표 위치에서 거주 격자를 확인하지 못했어요.');
+  byId('coverageGridPicker').hidden = cells.length <= 1;
+  const picker = byId('coverageGridChoice');
+  picker.replaceChildren(new Option('지도에서 다른 격자를 선택했어요', '', false, false));
+  picker.options[0].hidden = true;
+  for (const [index, cell] of cells.entries()) {
+    picker.add(new Option((index === 0 ? '대표 격자 · ' : '') + cell.grid_id + ' · ' + people(cell.population), cell.grid_id));
+  }
+}
+
+function focusCoverageLocation() {
+  const { place, cells } = state.coverageLocation;
+  if (!cells.length) {
+    map.setView(place.point, Math.max(map.getZoom(), 16), { animate: false });
+    return;
+  }
+  const bounds = L.latLngBounds(cells.flatMap(cell => [cell.bounds.getSouthWest(), cell.bounds.getNorthEast()]));
+  map.fitBounds(bounds.pad(.18), { animate: false, maxZoom: 17 });
+}
+
+function selectCoverageLocation(place) {
+  let cells;
+  const osm = place.osm ?? place.facility?.id?.match(/^osm-(way|relation)-(\d+)$/)?.slice(1).join('/');
+  const ids = !place.entrance && window.GWANAK_PLACE_GRIDS?.[osm];
+  if (ids) {
+    const byId = new Map(getGridCells().filter(cell => cell.population > 0).map(cell => [cell.grid_id, cell]));
+    cells = ids.map(id => byId.get(id)).filter(Boolean);
+  } else {
+    const cell = gridAt(L.latLng(place.point), () => true);
+    cells = cell?.population > 0 ? [cell] : [];
+  }
+  setPlaceInput('coverageSearch', place);
+  byId('coverageSearchError').hidden = true;
+  state.coverageLocation = { place, cells, hasFootprint: Boolean(ids) };
+  state.coverageGrid = cells[0]?.grid_id ?? null;
+  updateCoverageSearchResult();
+  setMode('coverage');
+  focusCoverageLocation();
 }
 
 function selectCoverageGrid(point) {
@@ -1599,7 +1659,7 @@ function setMode(mode) {
   renderMode();
 }
 
-function choices(query) {
+function choices(query, field) {
   const key = normalize(query);
   const localKey = key.replace(/^(?:서울(?:특별시)?)?관악구(?=.)/, '');
   if (!key) return [];
@@ -1611,6 +1671,11 @@ function choices(query) {
     else if (entry.nameKey.startsWith(key) || entry.aliasKeys.some(alias => alias.startsWith(key))) starts.push(entry);
     else if (entry.nameKey.includes(key) || entry.addressKey.includes(key) || entry.aliasKeys.some(alias => alias.includes(key))) others.push(entry);
   }
+  if (field === 'coverageSearch') {
+    const complex = exact.findIndex(entry => entry.kind === '아파트 단지' && entry.addressKey === localKey
+      && window.GWANAK_PLACE_GRIDS?.[entry.osm]?.length);
+    if (complex > 0) exact.unshift(...exact.splice(complex, 1));
+  }
   const seen = new Set();
   return [...exact, ...starts, ...others].filter(entry => {
     const distinct = entry.name + '|' + entry.point.map(p => p.toFixed(5)).join(',');
@@ -1621,13 +1686,22 @@ function choices(query) {
 }
 
 const selections = {};
+const searchOptionIds = {
+  placeSearch: 'placeOptions',
+  scenarioOrigin: 'scenarioOriginOptions',
+  coverageSearch: 'coverageOptions',
+};
 function setPlaceInput(field, entry) {
   byId(field).value = entry.name;
   selections[field] = { text: entry.name, entry };
-  byId(field === 'placeSearch' ? 'placeOptions' : 'scenarioOriginOptions').hidden = true;
+  byId(searchOptionIds[field]).hidden = true;
 }
 
 function selectPlace(field, entry, pan = true) {
+  if (field === 'coverageSearch') {
+    selectCoverageLocation(entry);
+    return;
+  }
   setPlaceInput(field, entry);
   if (field === 'placeSearch') {
     state.reach = entry;
@@ -1643,14 +1717,14 @@ function matchInput(field) {
   const value = byId(field).value.trim();
   if (!value) return null;
   const current = selections[field];
-  return current?.text === value ? current.entry : choices(value)[0] || null;
+  return current?.text === value ? current.entry : choices(value, field)[0] || null;
 }
 
 function setupSearch(field, options) {
   const input = byId(field), panel = byId(options);
   function complete() {
     panel.replaceChildren();
-    const matches = choices(input.value);
+    const matches = choices(input.value, field);
     if (input.value.trim() && !matches.length) {
       panel.append(textNode('p', '수록된 이름이나 주소를 찾지 못했어요.', 'suggestion'));
     }
@@ -1676,8 +1750,37 @@ function setupSearch(field, options) {
   });
 }
 
-setupSearch('placeSearch', 'placeOptions');
-setupSearch('scenarioOrigin', 'scenarioOriginOptions');
+for (const [field, options] of Object.entries(searchOptionIds)) setupSearch(field, options);
+
+byId('coverageSearch').addEventListener('input', () => { byId('coverageSearchError').hidden = true; });
+byId('coverageSearchForm').addEventListener('submit', event => {
+  event.preventDefault();
+  const place = matchInput('coverageSearch');
+  if (place) selectCoverageLocation(place);
+  else {
+    byId('coverageOptions').hidden = true;
+    const error = byId('coverageSearchError');
+    error.textContent = '수록된 장소나 주소를 찾지 못했어요. 지도에서 격자를 직접 선택할 수도 있어요.';
+    error.hidden = false;
+  }
+});
+byId('coverageLocationClear').addEventListener('click', () => {
+  state.coverageLocation = null;
+  state.coverageGrid = null;
+  delete selections.coverageSearch;
+  byId('coverageSearch').value = '';
+  byId('coverageSearchError').hidden = true;
+  updateCoverageSearchResult();
+  renderCoverage();
+  byId('coverageSearch').focus();
+});
+byId('coverageGridChoice').addEventListener('change', event => {
+  const cell = analysisByGrid.get(event.target.value)?.cell;
+  if (!cell) return;
+  state.coverageGrid = cell.grid_id;
+  if (!map.getBounds().contains(cell.bounds)) map.panTo(cell.point, { animate: false });
+  renderCoverageProfile();
+});
 
 function fillFacilityTypes(select, types, selected) {
   select.replaceChildren();
@@ -1759,7 +1862,8 @@ byId('reachForm').addEventListener('submit', event => {
 byId('reachMode').addEventListener('click', () => setMode('reach'));
 byId('coverageMode').addEventListener('click', () => {
   setMode('coverage');
-  wholeDistrict();
+  if (state.coverageLocation) focusCoverageLocation();
+  else wholeDistrict();
 });
 byId('scenarioMode').addEventListener('click', () => setMode('scenario'));
 byId('resetMap').addEventListener('click', wholeDistrict);

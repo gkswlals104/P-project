@@ -11,7 +11,7 @@ import unicodedata
 from pyproj import Transformer
 from shapely import LineString, MultiPolygon, Point, Polygon, STRtree
 from shapely.geometry import shape
-from shapely.ops import transform
+from shapely.ops import polygonize, transform, unary_union
 
 from build_data import ROOT, bicycle_osm_objects, osm_objects, position
 
@@ -191,8 +191,7 @@ def crossing_points(polygon, index, inverse):
     return list(dict.fromkeys(hits))
 
 
-def osm_places(data):
-    raw, _ = osm_objects()
+def osm_places(data, raw):
     extended, _, _ = bicycle_osm_objects(raw)
     nodes = {oid: (obj['lat'], obj['lon']) for (kind, oid), obj in raw.items() if kind == 'node'}
     ways = {oid: obj for (kind, oid), obj in raw.items() if kind == 'way'}
@@ -313,6 +312,67 @@ def merged_index(osm, addresses, registry_names, complexes, known_pois):
     return results, len(official)
 
 
+def place_grid_overlaps(places, facilities, raw, population):
+    project = Transformer.from_crs(4326, 5179, always_xy=True).transform
+    inhabited = [row for row in population['features'] if (row['properties']['population'] or 0) > 0]
+    cells = [transform(project, shape(row['geometry'])) for row in inhabited]
+    tree = STRtree(cells)
+
+    def way_coords(way):
+        nodes = [raw.get(('node', ref)) for ref in way.get('nodes', [])]
+        if len(nodes) >= 2 and all(nodes):
+            return [(node['lon'], node['lat']) for node in nodes]
+        return []
+
+    def footprint(kind, obj):
+        tags = obj.get('tags', {})
+        if tags.get('area') == 'no':
+            return None
+        if kind == 'way':
+            areal = ('amenity', 'building', 'landuse', 'leisure', 'office', 'shop', 'tourism')
+            if tags.get('area') != 'yes' and not any(tags.get(key) for key in areal):
+                return None
+            coords = way_coords(obj)
+            return Polygon(coords) if len(coords) >= 4 and coords[0] == coords[-1] else None
+        if tags.get('type') != 'multipolygon':
+            return None
+        rings = defaultdict(list)
+        for member in obj.get('members', []):
+            role = member['role'] or 'outer'
+            if member['type'] != 'way' or role not in ('outer', 'inner'):
+                continue
+            coords = way_coords(raw.get(('way', member['ref']), {}))
+            if not coords:
+                return None
+            rings[role].append(LineString(coords))
+        outer = unary_union(list(polygonize(rings['outer'])))
+        inner = unary_union(list(polygonize(rings['inner'])))
+        return outer.difference(inner) if outer.is_valid and inner.is_valid else None
+
+    keys = {place['osm'] for place in places if place.get('osm', '').startswith(('way/', 'relation/'))}
+    for facility in facilities:
+        match = re.fullmatch(r'osm-(way|relation)-(\d+)', facility['id'])
+        if match:
+            keys.add('/'.join(match.groups()))
+    result = {}
+    for key in sorted(keys):
+        kind, identifier = key.split('/')
+        obj = raw.get((kind, int(identifier)))
+        polygon = footprint(kind, obj) if obj else None
+        if polygon is None or polygon.is_empty or not polygon.is_valid:
+            continue
+        polygon = transform(project, polygon)
+        hits = []
+        for idx in tree.query(polygon, predicate='intersects'):
+            area = cells[idx].intersection(polygon).area
+            if area > 0.01:
+                cell = inhabited[idx]['properties']
+                # Ignore sub-metre reprojection noise when otherwise tied.
+                hits.append((-round(area), -cell['population'], cell['grid_id']))
+        result[key] = [grid_id for _, _, grid_id in sorted(hits)]
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('registry', type=Path)
@@ -321,14 +381,20 @@ def main():
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     data = read_js('map-data.js')
+    raw, _ = osm_objects()
     addresses, buildings, complexes = read_inputs(args.registry, args.gwanak, args.reb)
-    places = osm_places(data)
-    known = data['facilities'] + data['bicycle']['facilities']
+    places = osm_places(data, raw)
+    facilities = data['facilities'] + data['bicycle']['facilities']
+    known = facilities.copy()
     known.extend({'name': name, 'point': [lat, lon]} for name, lat, lon in data['addresses'] + data['bicycle']['addresses'])
     results, official = merged_index(places, addresses, buildings, complexes, known)
+    overlaps = place_grid_overlaps(results, facilities, raw, read_js('population-data.js'))
     args.output.write_text('// Search-only places from official public registers and OpenStreetMap.\n'
                            + 'window.GWANAK_SEARCH_PLACES = '
-                           + json.dumps(results, ensure_ascii=False, separators=(',', ':')) + ';\n')
+                           + json.dumps(results, ensure_ascii=False, separators=(',', ':')) + ';\n'
+                           + '// Inhabited cells ranked by footprint overlap, then by population.\n'
+                           + 'window.GWANAK_PLACE_GRIDS = '
+                           + json.dumps(overlaps, ensure_ascii=False, separators=(',', ':')) + ';\n')
     print('New search entries:', len(results), dict(Counter(p['kind'] for p in results)))
     print('Official housing records located:', official, 'from', len(complexes), 'source rows')
     print('OSM entrances by mode:', {m: sum(bool(v.get('entrances', {}).get(m)) for v in results)

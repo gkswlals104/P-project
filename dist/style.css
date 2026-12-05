@@ -76,6 +76,9 @@ input[type=search]::placeholder { color: #5b6f78; }
 .routing-note { color: var(--muted); font-size: .78rem; line-height: 1.45; margin: 0; }
 .sidebar:has(#scenarioForm:not([hidden])), .sidebar:has(#coverageForm:not([hidden])) { overflow-y: auto; }
 .scenario-form { margin-bottom: 14px; }
+#coverageSearchForm, #coverageSearchResult { margin-bottom: 14px; }
+#coverageSearchError, #coverageGridPicker { margin-top: 7px; }
+#coverageLocationClear { flex-shrink: 0; }
 .scenario-form-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 7px; }
 .scenario-demo { padding: 0 2px; border: 0; background: transparent; color: var(--blue); font-size: .79rem; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .controls select { width: 100%; min-height: 38px; padding: 4px 8px; border: 1px solid #b9ccd1; border-radius: 6px; background: #fff; color: var(--ink); font: inherit; font-size: .86rem; }
