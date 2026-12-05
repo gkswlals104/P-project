@@ -99,20 +99,29 @@
       return originsFor(model)[indexByGrid.get(gridId)] ?? null;
     }
 
-    function diagnose(model, gridId, categories) {
+    function diagnose(model, gridId, categories, selection) {
       const origin = originFor(model, gridId);
       if (!origin) return { gaps: [], unresolved: true };
       const { network, access, speed, walkingSpeed } = model;
       const startPoint = origin.residentialApproach?.path[0] ?? origin.point;
       let unresolved = false;
       const pending = [];
-      for (const category of categories) {
+      // The map can show park and playground individually while the radar combines them.
+      const splitSelection = selection && !categories.some(({ services }) =>
+        services.some(([label]) => label === selection.label));
+      const diagnosticCategories = splitSelection ? [...categories, selection] : categories;
+      const selectedTimes = splitSelection ? coverage(model, selection).services[0].times : null;
+      for (const category of diagnosticCategories) {
         const { rows, services } = coverage(model, category);
         const { position } = rows.get(gridId);
         for (const [index, [label, types, publicPriority]] of category.services.entries()) {
           const { times } = services[index];
+          const group = category.group ?? category.id;
+          const includesSelection = splitSelection && group === selection.group && category !== selection
+            && selection.facilityTypes.every(type => types.includes(type));
+          if (includesSelection && selectedTimes?.[position] > limit) continue;
           if (!times) unresolved = true;
-          else if (times[position] > limit) pending.push({ label, types, publicPriority, group: category.id });
+          else if (times[position] > limit) pending.push({ label, types, publicPriority: Boolean(publicPriority), group });
         }
       }
       if (!pending.length) return { gaps: [], unresolved };
@@ -130,18 +139,22 @@
             }
           }
         }
-        if (!best) { unresolved = true; continue; }
+        if (!best) {
+          gaps.push({ label, publicPriority, seconds: null });
+          continue;
+        }
         if (best.seconds <= limit) continue;
         const directDistance = routing.meters(startPoint, best.entrance.point);
         // Walking uses one flat speed. Distance includes both connectors and any residential approach.
         const flatSeconds = network.forwardFactors && speed === walkingSpeed ? best.distance / speed : undefined;
         const slopeDelay = flatSeconds <= limit ? best.seconds - flatSeconds : 0;
         const detour = directDistance > 0 && best.distance / directDistance >= DETOUR_RATIO;
-        gaps.push({ label, publicPriority: Boolean(publicPriority), facilityName: best.facilityName,
+        gaps.push({ label, publicPriority, facilityName: best.facilityName,
           seconds: best.seconds, distance: best.distance, directDistance, flatSeconds, slopeDelay, detour });
       }
-      gaps.sort((a, b) => Number(b.publicPriority) - Number(a.publicPriority) || b.seconds - a.seconds
-        || a.label.localeCompare(b.label, 'ko'));
+      gaps.sort((a, b) => Number(b.label === selection?.label) - Number(a.label === selection?.label)
+        || Number(b.publicPriority) - Number(a.publicPriority)
+        || (b.seconds ?? Infinity) - (a.seconds ?? Infinity) || a.label.localeCompare(b.label, 'ko'));
       return { gaps: gaps.slice(0, MAX_DIAGNOSES), unresolved };
     }
 

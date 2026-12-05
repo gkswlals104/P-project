@@ -924,21 +924,43 @@ function openDiagnosisScenario(cell, label) {
   byId('scenarioOrigin').scrollIntoView({ block: 'nearest' });
 }
 
+function diagnosisAction(cell, label, text = label + ' 후보 보기') {
+  const button = textNode('button', text, 'coverage-diagnosis-action');
+  button.type = 'button';
+  button.addEventListener('click', () => openDiagnosisScenario(cell, label));
+  return button;
+}
+
 function renderGridDiagnosis(cell, accessNote) {
   const list = byId('coverageDiagnosisItems');
   const note = byId('coverageDiagnosisNote');
+  const compare = byId('coverageDiagnosisCompare');
   list.replaceChildren();
-  const { gaps, unresolved } = accessNote ? { gaps: [] }
-    : gridAccess.diagnose(coverageModel, cell.grid_id, COVERAGE_CATEGORIES);
-  note.textContent = accessNote || (gaps.length ? '수록 시설과 등록된 출입구를 기준으로 계산했어요.'
-    : unresolved ? '현재 도로망에서 일부 수록 시설까지의 경로를 확인하기 어려워요.'
-    : '대표 서비스는 모두 15분 안에 도달할 수 있어요.');
+  compare.replaceChildren();
+  if (accessNote) {
+    note.textContent = accessNote;
+    return;
+  }
+  const selection = COVERAGE_MAP_TYPES.get(state.coverageType);
+  const { gaps, unresolved } = gridAccess.diagnose(coverageModel, cell.grid_id, COVERAGE_CATEGORIES, selection);
+  note.textContent = gaps.length ? '수록 시설과 등록된 출입구를 기준으로 계산했어요.'
+    : unresolved ? '일부 시설 유형은 도로망에 연결된 수록 출입구가 없어 도달 여부를 확인하기 어려워요.'
+    : '대표 서비스와 지도에서 선택한 시설 유형에 모두 15분 안에 도달할 수 있어요.';
+  if (!gaps.length) {
+    compare.append(diagnosisAction(cell, selection.label, '이 격자에서 개선안 비교'));
+  }
   for (const gap of gaps) {
     const item = textNode('li', '', 'coverage-diagnosis-item');
-    const heading = textNode('h4', gap.label);
+    item.append(textNode('h4', gap.label));
+    if (gap.seconds === null) {
+      item.append(textNode('p', '현재 이동 조건으로 수록 시설까지 연결되는 경로를 찾지 못했어요.'));
+      item.append(diagnosisAction(cell, gap.label));
+      list.append(item);
+      continue;
+    }
     const travel = coverageModel.profile.name;
     const time = travel + ' ' + gridTime(gap.seconds) + ' · 15분 기준보다 ' + gridTime(gap.seconds - MAX_TIME) + ' 초과';
-    item.append(heading, textNode('p', gap.facilityName + '까지 ' + time, 'coverage-diagnosis-time'));
+    item.append(textNode('p', gap.facilityName + '까지 ' + time, 'coverage-diagnosis-time'));
     if (gap.slopeDelay) {
       const extra = Math.ceil(gap.seconds) - Math.ceil(gap.flatSeconds);
       const slopeNote = `같은 경로를 평지로 계산하면 ${gridTime(gap.flatSeconds)}예요. 경사를 반영하면 ${gridTime(extra)} 더 걸리는 것으로 추정돼요.`;
@@ -950,10 +972,7 @@ function renderGridDiagnosis(cell, accessNote) {
     if (!gap.slopeDelay && !gap.detour) {
       item.append(textNode('p', '가장 빨리 닿는 수록 시설까지 ' + diagnosisDistance(gap.distance) + '를 이동해야 해요.'));
     }
-    const button = textNode('button', gap.label + ' 후보 보기', 'coverage-diagnosis-action');
-    button.type = 'button';
-    button.addEventListener('click', () => openDiagnosisScenario(cell, gap.label));
-    item.append(button);
+    item.append(diagnosisAction(cell, gap.label));
     list.append(item);
   }
 }
@@ -1098,8 +1117,8 @@ function renderPopulationImpact(model, existing, candidates) {
     addResult(label + ' 추가', benefit.after, benefit.newlyCovered);
   }
   note.textContent = '후보를 한 곳씩 추가한 결과예요. 2024년 100m 거주 격자의 대표 출발점에서 수록 시설 출입구까지의 시간을 추정했어요. 값이 없는 격자'
-    + (disconnected ? '와 도로망 연결을 확인하지 못한 주민 ' + people(disconnected) : '')
-    + '는 집계에서 제외했어요.';
+    + (disconnected ? '와 도로망 연결을 확인하지 못한 주민 ' + people(disconnected) + '을' : '를')
+    + ' 집계에서 제외했어요.';
   return { benefits, effects };
 }
 
