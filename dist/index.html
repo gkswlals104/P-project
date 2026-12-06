@@ -7,7 +7,7 @@
   <title>관악구 15분 생활권 v2</title>
   <link rel="stylesheet" href="vendor/leaflet.css">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=coverage-search">
+  <link rel="stylesheet" href="style.css?v=guided-coverage">
   <script defer src="vendor/leaflet.js"></script>
   <script defer src="vendor/maplibre-gl.js"></script>
   <script defer src="vendor/leaflet-maplibre-gl.js"></script>
@@ -22,7 +22,7 @@
   <script defer src="grid-access.js?v=mapped-links"></script>
   <script defer src="recommendation-data.js"></script>
   <script defer src="recommendation.js?v=site-alternative"></script>
-  <script defer src="app.js?v=coverage-search"></script>
+  <script defer src="app.js?v=guided-coverage"></script>
 </head>
 <body>
   <header class="top">
@@ -53,24 +53,26 @@
     <aside class="sidebar" aria-label="검색과 결과">
       <section class="controls">
         <form id="reachForm" class="mode-form">
-          <label for="placeSearch">출발 위치</label>
+          <label for="placeSearch">출발지 검색</label>
           <div class="input-line">
             <input id="placeSearch" type="search" placeholder="아파트·시설명이나 주소 검색" autocomplete="off" aria-controls="placeOptions">
             <button type="submit" class="go">검색</button>
           </div>
           <div id="placeOptions" class="suggestions" hidden></div>
+          <p class="search-tip">지도에서 출발지를 찍어도 15분 생활권이 열려요.</p>
         </form>
         <form id="scenarioForm" class="mode-form scenario-form" hidden>
           <div class="scenario-form-heading">
-            <label for="scenarioOrigin">검토할 지역</label>
+            <label for="scenarioOrigin">검토할 지역 검색</label>
             <button class="scenario-demo" type="button" id="scenarioDemo">난향동 예시 불러오기</button>
           </div>
-            <div class="scenario-origin-field">
+          <div class="scenario-origin-field">
             <div class="input-line">
               <input id="scenarioOrigin" type="search" placeholder="아파트·시설명이나 주소 검색" autocomplete="off" aria-controls="scenarioOriginOptions">
               <button type="submit" class="go">검색</button>
             </div>
             <div id="scenarioOriginOptions" class="suggestions" hidden></div>
+            <p class="search-tip">지도에서 검토할 지점을 고르려면 아래 ‘출발지’를 눌러 주세요.</p>
           </div>
           <label for="scenarioType">추가할 시설 유형</label>
           <select id="scenarioType">
@@ -93,13 +95,14 @@
         </form>
         <div id="coverageForm" hidden>
           <form id="coverageSearchForm" class="mode-form">
-            <label for="coverageSearch">진단할 장소</label>
+            <label for="coverageSearch">진단할 장소 검색</label>
             <div class="input-line">
               <input id="coverageSearch" type="search" placeholder="아파트·시설명이나 주소 검색" autocomplete="off" aria-controls="coverageOptions">
               <button type="submit" class="go">검색</button>
             </div>
             <div id="coverageOptions" class="suggestions" hidden></div>
             <p id="coverageSearchError" class="routing-note" role="status" hidden></p>
+            <p class="search-tip">지도에서 거주 격자를 눌러도 진단을 볼 수 있어요.</p>
           </form>
           <div id="coverageSearchResult" hidden>
             <div class="scenario-form-heading">
@@ -113,21 +116,24 @@
           </div>
           <label for="coverageType">지도에서 볼 시설 유형</label>
           <select id="coverageType"></select>
-          <p class="hint">선택한 시설의 15분 접근성을 거주 인구가 있는 격자에 표시해요.</p>
         </div>
-        <p id="hint" class="hint">지도에서 원하는 지점을 클릭해도 출발점을 설정할 수 있어요.</p>
-        <div class="speed-setting">
-          <label for="speed" id="speedLabel">평지 기준 보행 속도</label>
-          <output id="speedValue" for="speed">1.4 m/s</output>
-          <input id="speed" type="range" min="0.8" max="1.8" step="0.1" value="1.4">
-        </div>
-        <label class="stairs-setting" for="avoidStairs">
-          <input type="checkbox" id="avoidStairs" aria-describedby="stairsNote">
-          계단 제외
-        </label>
-        <p class="routing-note" id="stairsNote">OpenStreetMap에 등록된 계단을 경로에서 제외해요.</p>
-        <p id="walkSlopeNote" class="bike-note"></p>
-        <p id="bikeNote" class="bike-note" hidden>기본 속도는 서울시 주행조사(2022) 기준입니다. 끌고 가는 구간과 도로까지의 연결에는 보행 속도를 적용하며, 경사·신호 대기는 별도로 계산하지 않습니다.</p>
+        <details class="travel-settings" id="travelSettings">
+          <summary>이동 조건</summary>
+          <div class="travel-settings-body">
+            <div class="speed-setting">
+              <label for="speed" id="speedLabel">평지 기준 보행 속도</label>
+              <output id="speedValue" for="speed">1.4 m/s</output>
+              <input id="speed" type="range" min="0.8" max="1.8" step="0.1" value="1.4">
+            </div>
+            <label class="stairs-setting" for="avoidStairs">
+              <input type="checkbox" id="avoidStairs" aria-describedby="stairsNote">
+              계단 제외
+            </label>
+            <p class="routing-note" id="stairsNote">OpenStreetMap에 등록된 계단을 경로에서 제외해요.</p>
+            <p id="walkSlopeNote" class="bike-note"></p>
+            <p id="bikeNote" class="bike-note" hidden>기본 속도는 서울시 주행조사(2022) 기준입니다. 끌고 가는 구간과 도로까지의 연결에는 보행 속도를 적용하며, 경사·신호 대기는 별도로 계산하지 않습니다.</p>
+          </div>
+        </details>
       </section>
 
       <section id="reachPanel" class="results" aria-labelledby="resultsTitle">
@@ -165,18 +171,22 @@
             <a id="coverageApproachOsm" href="https://www.openstreetmap.org/" target="_blank" rel="noopener" hidden>OpenStreetMap</a>
             <a id="coverageApproachRoadview" href="https://map.kakao.com/" target="_blank" rel="noopener" hidden>연결로 로드뷰</a>
           </p>
-          <svg id="coverageRadar" class="coverage-radar" viewBox="0 0 330 246" role="img"></svg>
+          <p class="search-tip">레이더에서 분야를 누르고 지도에 표시할 시설을 골라 주세요.</p>
+          <div class="coverage-radar-wrap">
+            <svg id="coverageRadar" class="coverage-radar" viewBox="0 0 330 246" role="img"></svg>
+            <div id="coverageRadarOptions" class="radar-options" role="group" aria-label="진단할 시설 분야"></div>
+          </div>
+          <p id="coverageExplanation" class="routing-note"></p>
+          <section class="coverage-service-details" aria-labelledby="coverageServiceTitle">
+            <h3 id="coverageServiceTitle"></h3>
+            <ul id="coverageServices"></ul>
+          </section>
           <section class="coverage-diagnosis" aria-labelledby="coverageDiagnosisTitle">
             <h3 id="coverageDiagnosisTitle">이 격자 진단</h3>
             <ul id="coverageDiagnosisItems"></ul>
             <p id="coverageDiagnosisNote" class="routing-note"></p>
             <div id="coverageDiagnosisCompare"></div>
           </section>
-          <p id="coverageExplanation" class="routing-note"></p>
-          <div class="coverage-service-details">
-            <h3 id="coverageServiceTitle"></h3>
-            <dl id="coverageServices"></dl>
-          </div>
           <details class="coverage-method routing-note">
             <summary>대표 서비스 선정 기준</summary>
             <p>장보기·진료·돌봄 등 분야별 대표 서비스를 살펴봐요. 문화·여가는 공원·놀이터, 도서관, 문화시설, 생활체육을 보고 행정·복지에는 경찰시설을 포함해요. 같은 종류의 시설은 여러 곳이 있어도 1종으로 세어요.</p>
@@ -214,7 +224,13 @@
 
     <section class="map-wrap" aria-label="관악구 생활권 지도">
       <div id="map" aria-label="출발 지점을 선택할 수 있는 지도"></div>
-      <div class="map-origin"><span aria-hidden="true"></span><strong id="currentStart">출발지 선택</strong></div>
+      <div class="map-origin">
+        <span aria-hidden="true"></span>
+        <div>
+          <strong id="currentStart">출발지 선택</strong>
+          <small id="mapTravelConditions">도보 · 1.4 m/s · 계단 포함</small>
+        </div>
+      </div>
       <p id="mapStatus" class="map-status" role="status" hidden></p>
       <p id="basemapStatus" class="map-status basemap-status" role="status" hidden>배경 지도를 불러올 수 없어 저장된 도로망을 표시합니다.</p>
       <div class="map-layers">

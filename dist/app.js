@@ -620,7 +620,7 @@ for (const entry of searchPlaces) {
 
 const state = {
   mode: 'reach', transport: 'foot', speeds: { foot: 1.4, bicycle: 11.35 }, group: 'all',
-  avoidStairs: false, coverageType: '도서관', coverageGrid: null, coverageLocation: null,
+  avoidStairs: false, coverageType: '도서관', coverageGroup: null, coverageGrid: null, coverageLocation: null,
   reach: null, found: [],
 };
 const scenario = {
@@ -904,22 +904,17 @@ function gridBaseline(model, type, entrances) {
   return gridAccess.measure(model, type, entrances);
 }
 
-function appendRadarElement(svg, tag, attributes, content) {
+function appendRadarElement(svg, tag, attributes) {
   const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
   for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
-  if (content) element.textContent = content;
   svg.append(element);
 }
 
 function renderRadar(axes) {
   const svg = byId('coverageRadar');
+  const options = byId('coverageRadarOptions');
   svg.replaceChildren();
-  const summaries = axes.map(({ label, value, reached, total }) => ({
-    label,
-    text: value === null ? null : reached + '/' + total + '종 충족 (' + Math.round(value * 100) + '%)',
-  }));
-  svg.setAttribute('aria-label', summaries.map(({ label, text }) =>
-    label + ' ' + (text ?? '산출 불가')).join(', '));
+  const summaries = [];
   const cx = 165, cy = 123, radius = 74;
   const point = (i, scale) => {
     const angle = i * Math.PI * 2 / axes.length - Math.PI / 2;
@@ -929,14 +924,27 @@ function renderRadar(axes) {
     const points = axes.map((_, i) => point(i, level).join(',')).join(' ');
     appendRadarElement(svg, 'polygon', { points, class: 'radar-ring' });
   }
-  for (const [i, { label, text }] of summaries.entries()) {
+  for (const [i, { id, label, value, reached, total }] of axes.entries()) {
     const [x, y] = point(i, 1);
     appendRadarElement(svg, 'line', { x1: cx, y1: cy, x2: x, y2: y, class: 'radar-axis' });
-    const [labelX, labelY] = point(i, i === 0 ? 1.37 : 1.50);
-    appendRadarElement(svg, 'text', { x: labelX, y: labelY, class: 'radar-label' }, label);
-    appendRadarElement(svg, 'text', { x: labelX, y: labelY + 17, class: 'radar-score' },
-      text ?? '—');
+    let button = options.children[i];
+    if (!button) {
+      const [labelX, labelY] = point(i, i === 0 ? 1.34 : 1.49);
+      button = textNode('button', '', 'radar-option');
+      button.type = 'button';
+      button.dataset.coverageGroup = id;
+      button.style.setProperty('--axis-x', labelX / 330 * 100 + '%');
+      button.style.setProperty('--axis-y', (labelY + 4) / 246 * 100 + '%');
+      button.setAttribute('aria-controls', 'coverageServices');
+      button.append(textNode('span', label, 'radar-label'), textNode('span', '', 'radar-score'));
+      options.append(button);
+    }
+    const score = value === null ? '산출 불가' : reached + '/' + total + '종 · ' + Math.round(value * 100) + '%';
+    button.lastElementChild.textContent = score;
+    button.setAttribute('aria-label', label + ' ' + score);
+    summaries.push(label + ' ' + score);
   }
+  svg.setAttribute('aria-label', summaries.join(', '));
   const vertices = axes.map(({ value }, i) => value === null ? null : point(i, value));
   if (vertices.every(Boolean)) {
     appendRadarElement(svg, 'polygon', { points: vertices.map(p => p.join(',')).join(' '), class: 'radar-result' });
@@ -985,8 +993,8 @@ function renderGridDiagnosis(cell, accessNote) {
   note.textContent = gaps.length ? '수록 시설과 등록된 출입구를 기준으로 계산했어요.'
     : unresolved ? '일부 시설 유형은 도로망에 연결된 수록 출입구가 없어 도달 여부를 확인하기 어려워요.'
     : '대표 서비스와 지도에서 선택한 시설 유형에 모두 15분 안에 도달할 수 있어요.';
-  if (!gaps.length) {
-    compare.append(diagnosisAction(cell, selection.label, '이 격자에서 개선안 비교'));
+  if (!gaps.some(gap => gap.label === selection.label)) {
+    compare.append(diagnosisAction(cell, selection.label));
   }
   for (const gap of gaps) {
     const item = textNode('li', '', 'coverage-diagnosis-item');
@@ -1016,6 +1024,35 @@ function renderGridDiagnosis(cell, accessNote) {
   }
 }
 
+function renderCoverageServices(cell) {
+  const selection = COVERAGE_MAP_TYPES.get(state.coverageType);
+  const group = state.coverageGroup ?? selection.group;
+  const category = COVERAGE_CATEGORIES.find(item => item.id === group);
+  byId('coverageServiceTitle').textContent = category.label + ' 시설별 접근성';
+  for (const button of byId('coverageRadarOptions').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.coverageGroup === group));
+  }
+  const details = byId('coverageServices');
+  const active = details.contains(document.activeElement) ? document.activeElement.dataset.coverageType : undefined;
+  details.replaceChildren();
+  for (const type of COVERAGE_MAP_TYPES.values()) {
+    if (type.group !== group) continue;
+    const { kind, seconds } = gridAccess.coverage(coverageModel, type).rows.get(cell.grid_id);
+    const status = kind === 'reached' ? '충족 · ' + gridTime(seconds) : GRID_ACCESS_STYLES[kind].label;
+    const item = document.createElement('li');
+    const button = textNode('button', '', 'coverage-service-option');
+    button.type = 'button';
+    button.dataset.coverageType = type.label;
+    button.setAttribute('aria-pressed', String(type.label === state.coverageType));
+    const time = textNode('span', status, 'coverage-service-status');
+    if (kind === 'reached') time.classList.add('coverage-service-reached');
+    button.append(textNode('strong', type.label), time);
+    item.append(button);
+    details.append(item);
+    if (type.label === active) button.focus({ preventScroll: true });
+  }
+}
+
 function renderCoverageProfile(emptyMessage) {
   if (coverageOutline) analysisLayer.removeLayer(coverageOutline);
   coverageOutline = null;
@@ -1032,7 +1069,7 @@ function renderCoverageProfile(emptyMessage) {
     return;
   }
 
-  const { cell, kind, position, residentialApproach } = row;
+  const { cell, kind, residentialApproach } = row;
   coverageOutline = L.layerGroup([
     L.polygon(cell.ring, { renderer: analysisRenderer, color: '#123e73', weight: 4, fill: false, interactive: false }),
   ]).addTo(analysisLayer);
@@ -1065,7 +1102,7 @@ function renderCoverageProfile(emptyMessage) {
     const { reached, kind } = result.rows.get(cell.grid_id);
     const total = result.services.length;
     const value = kind === 'unknown' || kind === 'unlinked' ? null : reached / total;
-    return { label: category.label, reached, total, value };
+    return { id: category.id, label: category.label, reached, total, value };
   });
   renderRadar(axes);
   const explanation = byId('coverageExplanation');
@@ -1074,21 +1111,9 @@ function renderCoverageProfile(emptyMessage) {
       ? '계단 없이 도보망까지 닿는 경로를 확인하지 못했어요. 이 격자의 인구는 접근성 집계에서 제외해요.'
       : '이 격자에서 도로망까지 통행 가능한 연결 경로를 확인하지 못했어요. 이 격자의 인구는 접근성 집계에서 제외해요.';
   explanation.textContent = unlinkedNote ? ''
-    : '대표 서비스 중 15분 안에 도달하는 종류의 비율이에요. —는 수록 출입구로 계산할 수 없는 경우예요.';
+    : '점수는 분야별 대표 서비스 중 15분 안에 도달하는 종류의 비율이에요.';
+  renderCoverageServices(cell);
   renderGridDiagnosis(cell, unlinkedNote);
-  const { group } = COVERAGE_MAP_TYPES.get(state.coverageType);
-  const category = COVERAGE_CATEGORIES.find(item => item.id === group);
-  byId('coverageServiceTitle').textContent = category.label + ' 서비스별 도달 여부';
-  const details = byId('coverageServices');
-  details.replaceChildren();
-  for (const { label, times } of gridAccess.coverage(coverageModel, category).services) {
-    const seconds = times?.[position];
-    const reached = Number.isFinite(seconds);
-    const status = kind === 'unlinked' ? GRID_ACCESS_STYLES.unlinked.label
-      : !times ? '시설 경로 산출 불가'
-      : reached ? '충족 · ' + gridTime(seconds) : '15분 내 도달 없음';
-    details.append(textNode('dt', label), textNode('dd', status, reached ? 'coverage-service-reached' : ''));
-  }
 }
 
 function renderCoverage() {
@@ -1096,7 +1121,7 @@ function renderCoverage() {
   coverageModel = activeRouting();
   const label = state.coverageType;
   const selection = COVERAGE_MAP_TYPES.get(label);
-  byId('currentStart').textContent = label + ' · ' + coverageModel.profile.name + ' 15분';
+  byId('currentStart').textContent = label + ' · 15분 접근성';
   if (!populationData) {
     showGridAnalysis();
     renderCoverageProfile('격자 인구 데이터 파일을 불러오지 못했어요.');
@@ -1636,6 +1661,7 @@ function renderMode() {
 function setMode(mode) {
   if (mode !== 'scenario' && recommendationRun) clearRecommendation();
   if (state.mode !== mode && analysisByGrid.size) showGridAnalysis();
+  if (state.mode !== mode) document.querySelector('.sidebar').scrollTop = 0;
   state.mode = mode;
   const isReach = mode === 'reach';
   const isScenario = mode === 'scenario';
@@ -1648,7 +1674,6 @@ function setMode(mode) {
     byId(name + 'Panel').hidden = !selected;
   }
   byId('mapLegend').hidden = !isReach;
-  byId('hint').hidden = !isReach;
   map.getContainer().setAttribute('aria-label', mode === 'coverage'
     ? '15분 접근성을 확인할 격자를 선택하는 지도'
     : '출발 지점을 선택할 수 있는 지도');
@@ -1809,9 +1834,22 @@ scenarioType.addEventListener('change', () => {
 
 const coverageType = byId('coverageType');
 fillFacilityTypes(coverageType, COVERAGE_MAP_TYPES, state.coverageType);
-coverageType.addEventListener('change', () => {
-  state.coverageType = coverageType.value;
+function selectCoverageType(type) {
+  state.coverageType = coverageType.value = type;
+  state.coverageGroup = COVERAGE_MAP_TYPES.get(type).group;
   renderCoverage();
+}
+coverageType.addEventListener('change', () => selectCoverageType(coverageType.value));
+byId('coverageRadarOptions').addEventListener('click', event => {
+  const button = event.target.closest('button[data-coverage-group]');
+  const row = analysisByGrid.get(state.coverageGrid);
+  if (!button || !row) return;
+  state.coverageGroup = button.dataset.coverageGroup;
+  renderCoverageServices(row.cell);
+});
+byId('coverageServices').addEventListener('click', event => {
+  const button = event.target.closest('button[data-coverage-type]');
+  if (button) selectCoverageType(button.dataset.coverageType);
 });
 
 const scenarioPickers = document.querySelectorAll('[data-scenario-target]');
@@ -1883,12 +1921,16 @@ const stairsToggle = byId('avoidStairs');
 stairsToggle.checked = state.avoidStairs;
 stairsToggle.addEventListener('change', () => {
   state.avoidStairs = stairsToggle.checked;
+  showSpeed();
   cancelAnimationFrame(scheduled);
   setMode(state.mode);
 });
 function showSpeed() {
   const profile = profiles[state.transport];
-  byId('speedValue').textContent = state.speeds[state.transport].toFixed(profile.digits) + ' ' + profile.unit;
+  const speed = state.speeds[state.transport].toFixed(profile.digits) + ' ' + profile.unit;
+  byId('speedValue').textContent = speed;
+  byId('mapTravelConditions').textContent = profile.name + ' · ' + speed
+    + ' · ' + (state.avoidStairs ? '계단 제외' : '계단 포함');
 }
 for (const button of transportButtons) {
   button.addEventListener('click', () => {
@@ -1976,5 +2018,6 @@ byId('baseMap').addEventListener('click', () => {
   setGridVisible(false);
   setWalkVisible(false);
 });
+showSpeed();
 renderReach();
 installBasemap();
