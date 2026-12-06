@@ -1072,7 +1072,29 @@ function agentFriendlyError(err) {
   return '오류가 발생했어요. 다시 시도해 주세요.';
 }
 
+// 화면에 보이기 전에 답변을 다듬는다: 영어 필드 이름 제거, 바로 이어서 반복된 문장 제거
+function agentCleanText(text) {
+  let out = text
+    // (siteIssues), (excludedCandidate), (gridId, scorePercent) 처럼 소문자로 시작하는 camelCase/snake_case 이름만 든 괄호
+    .replace(/\s*\(\s*[a-z][a-zA-Z0-9_]*(?:\s*,\s*[a-z][a-zA-Z0-9_]*)*\s*\)/g, '')
+    // 괄호 밖에 홀로 쓰인 camelCase 필드 이름 (대문자가 섞인 소문자 시작 단어만)
+    .replace(/\b(?:excludedCandidate|excludedCheck|targetCheck|siteIssues|findings|gridId|scorePercent|newlyReachedPopulation|beforeMinutes|afterMinutes|startNote|fitsSiteCriteria|omittedGridCount|overlapRatio|location)\b/g, '');
+  // 바로 앞 문장과 같은 문장이 이어지면 하나만 남긴다
+  const sentences = out.split(/(?<=[.!?。]|다\.|요\.)(\s+)/);
+  const kept = [];
+  let last = null;
+  for (const piece of sentences) {
+    if (/^\s+$/.test(piece)) { kept.push(piece); continue; }
+    const key = piece.replace(/\s+/g, ' ').trim();
+    if (key && key === last) { if (/^\s+$/.test(kept.at(-1) ?? '')) kept.pop(); continue; }
+    if (key) last = key;
+    kept.push(piece);
+  }
+  return kept.join('').replace(/[ \t]{2,}/g, ' ').replace(/ +([.,])/g, '$1');
+}
+
 function agentFormatText(text) {
+  text = agentCleanText(text);
   const escaped = text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   return escaped
     .replace(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/gm, '<hr>')       // --- → 구분선
