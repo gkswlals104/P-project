@@ -511,6 +511,197 @@ function agentDiagnoseGridOnMap(cell, type) {
   map.setView(cell.point, Math.max(map.getZoom(), 16), { animate: false });
 }
 
+// ---- ⑩ 화면 조작 — 사람이 누를 수 있는 버튼·입력을 에이전트도 조작한다 ----
+const AGENT_TAB_LABELS = { reach: '생활권 탐색', coverage: '사각지대', scenario: '개선안 비교' };
+
+function agentMatchKey(map, text) {
+  if (!text) return null;
+  const key = String(text).replace(/\s+/g, '');
+  for (const [k, v] of map) {
+    const label = (v?.label ?? k).replace(/\s+/g, '');
+    if (label === key || k === text) return k;
+  }
+  for (const [k, v] of map) {
+    const label = (v?.label ?? k).replace(/\s+/g, '');
+    if (label.includes(key) || key.includes(label)) return k;
+  }
+  return null;
+}
+
+function agentFindPlace(query, field) {
+  if (!query) return null;
+  return choices(query, field)[0] ?? null;
+}
+
+function agentSetLayer(id, on) {
+  const button = byId(id);
+  if (!button) return;
+  const pressed = button.getAttribute('aria-pressed') === 'true';
+  if (pressed !== on) button.click();
+}
+
+function agentScreenState() {
+  const profile = profiles[state.transport];
+  const layer = id => byId(id)?.getAttribute('aria-pressed') === 'true';
+  return {
+    tab: AGENT_TAB_LABELS[state.mode],
+    transport: profile.name,
+    speed: state.speeds[state.transport].toFixed(profile.digits) + ' ' + profile.unit,
+    avoidStairs: state.avoidStairs,
+    reachOrigin: state.reach?.name ?? null,
+    coverageType: state.coverageType,
+    scenario: {
+      origin: scenario.origin?.name ?? null,
+      facilityType: SCENARIO_FACILITY_TYPES.get(scenario.type)?.label ?? scenario.type,
+      candidate1: scenario.one?.name ?? null,
+      candidate2: scenario.two?.name ?? null,
+    },
+    layers: { gridMap: layer('gridMap'), walkVolume: layer('walkMap') },
+  };
+}
+
+async function toolControlScreen(args = {}) {
+  const done = [];
+  const problems = [];
+  try {
+    // 1) 이동 조건
+    if (args.transport) {
+      const target = /자전|bicy|bike/i.test(args.transport) ? 'bicycle' : /도보|걷|foot|walk/i.test(args.transport) ? 'foot' : null;
+      if (!target) problems.push(`이동수단 "${args.transport}"을 알 수 없어요 (도보/자전거)`);
+      else if (target !== state.transport) {
+        document.querySelector(`[data-transport="${target}"]`)?.click();
+        done.push('이동수단을 ' + profiles[target].name + '로 바꿈');
+      } else done.push('이동수단은 이미 ' + profiles[target].name);
+    }
+    if (args.speed != null) {
+      const profile = profiles[state.transport];
+      const value = Math.min(profile.max, Math.max(profile.min, Number(args.speed)));
+      if (!Number.isFinite(value)) problems.push('속도 값을 알 수 없어요');
+      else {
+        const slider = byId('speed');
+        slider.value = value;
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        done.push(`${profile.name} 속도를 ${value.toFixed(profile.digits)} ${profile.unit}로 설정`
+          + (value !== Number(args.speed) ? ` (가능 범위 ${profile.min}~${profile.max} ${profile.unit}로 조정)` : ''));
+      }
+    }
+    if (args.avoidStairs != null) {
+      const box = byId('avoidStairs');
+      if (box.checked !== !!args.avoidStairs) {
+        box.checked = !!args.avoidStairs;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      done.push(args.avoidStairs ? '계단을 피하는 경로로 계산' : '계단 포함 경로로 계산');
+    }
+    // 2) 레이어
+    if (args.gridLayer != null) { agentSetLayer('gridMap', !!args.gridLayer); done.push('격자(인구) 지도 ' + (args.gridLayer ? '켬' : '끔')); }
+    if (args.walkLayer != null) { agentSetLayer('walkMap', !!args.walkLayer); done.push('보행 통행량 지도 ' + (args.walkLayer ? '켬' : '끔')); }
+
+    // 3) 탭별 조작
+    if (args.reachOrigin) {
+      const place = agentFindPlace(args.reachOrigin, 'placeSearch');
+      if (!place) problems.push(`"${args.reachOrigin}"을 찾지 못했어요`);
+      else {
+        setMode('reach');
+        selectPlace('placeSearch', place);
+        done.push(`생활권 탐색 출발지를 "${place.name}"로 설정 (15분 범위와 주변 시설 표시)`);
+      }
+    }
+    if (args.coverageType) {
+      const key = agentMatchKey(COVERAGE_MAP_TYPES, args.coverageType);
+      if (!key) problems.push(`사각지대 시설 종류 "${args.coverageType}"을 찾지 못했어요`);
+      else {
+        setMode('coverage');
+        selectCoverageType(key);
+        done.push(`사각지대 지도를 "${COVERAGE_MAP_TYPES.get(key).label}" 기준으로 표시`);
+      }
+    }
+    if (args.coveragePlace) {
+      const place = agentFindPlace(args.coveragePlace, 'coverageSearch');
+      if (!place) problems.push(`"${args.coveragePlace}"을 찾지 못했어요`);
+      else {
+        setMode('coverage');
+        selectCoverageLocation(place);
+        done.push(`사각지대에서 "${place.name}" 격자 진단 표시`);
+      }
+    }
+    let scenarioChanged = false;
+    if (args.scenarioType) {
+      const key = agentMatchKey(SCENARIO_FACILITY_TYPES, args.scenarioType);
+      if (!key) problems.push(`추가할 시설 종류 "${args.scenarioType}"을 찾지 못했어요`);
+      else {
+        clearRecommendation();
+        clearSuggestedCandidates();
+        scenario.type = byId('scenarioType').value = key;
+        scenarioChanged = true;
+        done.push(`개선안 비교 시설 종류를 "${SCENARIO_FACILITY_TYPES.get(key).label}"로 설정`);
+      }
+    }
+    if (args.scenarioOrigin) {
+      const place = agentFindPlace(args.scenarioOrigin, 'scenarioOrigin');
+      if (!place) problems.push(`"${args.scenarioOrigin}"을 찾지 못했어요`);
+      else {
+        clearRecommendation();
+        scenario.origin = place;
+        setPlaceInput('scenarioOrigin', place);
+        scenarioChanged = true;
+        done.push(`개선안 비교 검토 지역을 "${place.name}"로 설정`);
+      }
+    }
+    for (const [slot, query] of [['one', args.candidate1], ['two', args.candidate2]]) {
+      if (!query) continue;
+      const place = agentFindPlace(query, 'scenarioOrigin');
+      if (!place) { problems.push(`후보 위치 "${query}"을 찾지 못했어요`); continue; }
+      clearRecommendation();
+      scenario[slot] = { name: place.name, point: place.point, fromMap: true };
+      scenarioChanged = true;
+      done.push(`${slot === 'one' ? '후보 1' : '후보 2'}를 "${place.name}"로 지정`);
+    }
+    if (args.clearCandidates) {
+      scenario.one = scenario.two = null;
+      clearRecommendation();
+      scenarioChanged = true;
+      done.push('후보를 지움');
+    }
+    if (args.recommend) {
+      if (!scenario.origin) problems.push('후보 추천에는 검토 지역이 필요해요');
+      else {
+        setMode('scenario');
+        agentClearGridHighlight();
+        await recommendCandidates();
+        agentFitVisibleMap();
+        scenarioChanged = false;
+        done.push(scenario.one ? '자동 후보 추천을 실행해 지도에 표시' : '자동 후보 추천을 실행했지만 조건에 맞는 후보가 없음');
+      }
+    }
+    if (scenarioChanged) {
+      setMode('scenario');
+      agentClearGridHighlight();
+      if (scenario.origin) { renderScenario(true); agentFitVisibleMap(); }
+    }
+    // 4) 탭 전환·전체 보기·저장
+    if (args.tab) {
+      const mode = /탐색|reach/i.test(args.tab) ? 'reach' : /사각|coverage/i.test(args.tab) ? 'coverage' : /개선|비교|scenario/i.test(args.tab) ? 'scenario' : null;
+      if (!mode) problems.push(`탭 "${args.tab}"을 알 수 없어요`);
+      else if (mode !== state.mode) { setMode(mode); done.push(AGENT_TAB_LABELS[mode] + ' 탭으로 전환'); }
+    }
+    if (args.wholeDistrict) { wholeDistrict(); done.push('관악구 전체가 보이게 지도를 맞춤'); }
+    if (args.saveCsv) {
+      if (state.mode !== 'scenario') setMode('scenario');
+      byId('exportCsv')?.click();
+      done.push(byId('shareStatus')?.textContent || '결과 CSV 저장을 시도함');
+    }
+  } catch (err) {
+    console.warn('[agent] 화면 조작 오류', err);
+    problems.push('화면을 바꾸는 중 오류가 생겼어요');
+  }
+  return { ok: problems.length === 0, done, problems, screen: agentScreenState() };
+}
+
+function toolScreenState() {
+  return { ok: true, screen: agentScreenState() };
+}
+
 let agentLastScenario = null;
 function agentShowOnScenarioMap(view) {
   if (view.travel.key !== agentTravel().key) return false;
@@ -753,9 +944,48 @@ window.GwanakAgent.tools = {
   compare_candidates: toolCompareCandidates,
   compare_scenario: toolCompareScenario,
   show_candidates_on_map: toolShowCandidatesOnMap,
+  control_screen: toolControlScreen,
+  screen_state: toolScreenState,
 };
 
 const AGENT_TOOL_SCHEMAS = [
+  {
+    type: 'function',
+    function: {
+      name: 'control_screen',
+      description: '지도 시뮬레이터 화면을 직접 조작한다. 사용자가 누를 수 있는 버튼·입력(이동수단, 속도, 계단, 탭, 출발지, 사각지대 시설 종류, 개선안 비교 지역·시설·후보, 자동 추천, 지도 레이어, 전체 보기, CSV 저장)을 바꿀 때 쓴다. 필요한 항목만 넣으면 된다. 결과에 실제로 바뀐 내용(done)과 문제(problems), 현재 화면 상태(screen)가 온다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          transport: { type: 'string', description: '이동수단: 도보 또는 자전거' },
+          speed: { type: 'number', description: '이동 속도. 도보는 m/s(0.8~1.8), 자전거는 km/h(8~15)' },
+          avoidStairs: { type: 'boolean', description: '계단을 피하는 경로로 계산할지' },
+          tab: { type: 'string', description: '열 탭: 생활권 탐색, 사각지대, 개선안 비교' },
+          reachOrigin: { type: 'string', description: '생활권 탐색 출발지(장소명·주소). 그곳의 15분 범위와 주변 시설을 보여준다' },
+          coverageType: { type: 'string', description: '사각지대 지도에 표시할 시설 종류(예: 도서관, 병원, 공원)' },
+          coveragePlace: { type: 'string', description: '사각지대 탭에서 진단할 장소명·주소' },
+          scenarioOrigin: { type: 'string', description: '개선안 비교 검토 지역(장소명·주소)' },
+          scenarioType: { type: 'string', description: '개선안 비교에서 추가할 시설 종류' },
+          candidate1: { type: 'string', description: '후보 1로 지정할 장소명·주소' },
+          candidate2: { type: 'string', description: '후보 2로 지정할 장소명·주소' },
+          clearCandidates: { type: 'boolean', description: '후보 1·2를 지운다' },
+          recommend: { type: 'boolean', description: '개선안 비교의 자동 후보 추천 버튼을 누른다' },
+          gridLayer: { type: 'boolean', description: '격자(인구) 지도 켜기/끄기' },
+          walkLayer: { type: 'boolean', description: '보행 통행량 지도 켜기/끄기' },
+          wholeDistrict: { type: 'boolean', description: '관악구 전체가 보이게 지도를 맞춘다' },
+          saveCsv: { type: 'boolean', description: '개선안 비교 결과를 CSV로 저장한다' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'screen_state',
+      description: '지금 화면의 탭, 이동수단·속도·계단 설정, 출발지, 개선안 비교 조건, 켜진 지도 레이어를 확인한다.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
   {
     type: 'function',
     function: {
@@ -904,6 +1134,8 @@ const AGENT_SYSTEM_PROMPT = [
   '도구가 돌려준 순위·시간·시나리오 결과는 화면에서 코드가 원본 그대로 작성한다. 결과를 정리할 때 임의로 수정하거나 순서를 바꾸지 마.',
   '도구가 없는 질문이나 후속 설명에서도 이전 도구 결과와 모순되는 사실을 만들지 마. 자료가 없으면 확인 불가로 표현해.',
   '화면에 내부 도구나 필드 이름은 쓰지 마. 인구는 SGIS 2024년 100m 격자, 필지는 지적도·도시계획·건축물대장, 통행은 CAMUS Lab 보행 추정 통행이라고 표시해.',
+  '[화면 조작] 사용자가 이동수단·속도·계단·탭·출발지·레이어·후보·저장처럼 화면을 바꿔 달라고 하면 control_screen을 호출해. 한 번에 여러 항목을 넣어도 돼. 결과의 done에 있는 것만 바꿨다고 말하고, problems가 있으면 그대로 알려. 분석 수치가 필요하면 분석 도구를 따로 써.',
+  '부지 추천처럼 근거 설명이 필요한 질문은 control_screen의 recommend 대신 compare_candidates를 써. 지금 화면 설정을 물으면 screen_state를 써.',
 ].join('\n');
 
 function agentPrompt() {
@@ -982,6 +1214,8 @@ const AGENT_TOOL_STATUS = {
   time_to_nearest: '가장 가까운 시설까지 경로 계산 중',
   category_weakness: '분야별 부족도 집계 중',
   show_candidates_on_map: '지도에 후보 표시 중',
+  control_screen: '화면 조작 중',
+  screen_state: '화면 상태 확인 중',
   compare_candidates: '후보 부지 찾는 중',  // 끝나면 개선안 비교 탭에 표시
   compare_scenario: '두 후보 시나리오 비교 중',
 };
@@ -1225,6 +1459,29 @@ function agentScenarioReply(result, automatic) {
   return lines.join('\n');
 }
 
+// 화면 조작 결과는 코드가 실제로 바뀐 항목만 그대로 적는다
+function agentControlReply(result) {
+  const lines = [];
+  if (result.done?.length) lines.push('화면을 바꿨어요.\n' + result.done.map(item => '• ' + item).join('\n'));
+  if (result.problems?.length) lines.push('바꾸지 못한 것\n' + result.problems.map(item => '• ' + item).join('\n'));
+  return lines.join('\n\n') || '바꿀 화면 항목을 찾지 못했어요. 이동수단, 속도, 탭, 출발지 등 바꿀 내용을 알려 주세요.';
+}
+
+function agentScreenReply(screen) {
+  if (!screen) return null;
+  const s = screen.scenario || {};
+  const layers = [screen.layers?.gridMap && '격자 지도', screen.layers?.walkVolume && '보행 통행량'].filter(Boolean);
+  return [
+    '지금 화면 설정이에요.',
+    '• 탭: ' + screen.tab,
+    '• 이동 조건: ' + screen.transport + ' · ' + screen.speed + ' · ' + (screen.avoidStairs ? '계단 제외' : '계단 포함'),
+    '• 생활권 탐색 출발지: ' + (screen.reachOrigin ?? '없음'),
+    '• 사각지대 시설 종류: ' + (screen.coverageType ?? '없음'),
+    '• 개선안 비교: ' + (s.origin ?? '검토 지역 없음') + ' · ' + (s.facilityType ?? '') + ' · 후보 1 ' + (s.candidate1 ?? '없음') + ' · 후보 2 ' + (s.candidate2 ?? '없음'),
+    '• 켜진 레이어: ' + (layers.join(', ') || '일반 지도'),
+  ].join('\n');
+}
+
 function agentReplyFromResults(results) {
   const rankTools = new Set(['top_priority_grids', 'equity_grids']);
   const visual = [...results].reverse().find(({ name, result }) => result?.ok !== false && (rankTools.has(name) || result?.mapShown
@@ -1239,7 +1496,8 @@ function agentReplyFromResults(results) {
   for (const { name, result, shown } of results) {
     let answer;
     if (!result) continue;
-    if (result.ok === false) answer = result.message;
+    if (name === 'control_screen') answer = agentControlReply(result);
+    else if (result.ok === false) answer = result.message;
     else if (rankTools.has(name)) answer = agentRankReply(result, shown);
     else if (name === 'time_to_nearest') answer = agentNearestReply(result);
     else if (name === 'diagnose_grid') answer = agentDiagnosisReply(result);
@@ -1249,6 +1507,8 @@ function agentReplyFromResults(results) {
       answer = result.reason ? label + ' · ' + result.reason
         : '개선안 비교 지도에 ' + label + ' 후보와 신규 도달 격자를 다시 표시했어요.';
     }
+    else if (name === 'control_screen') answer = agentControlReply(result);
+    else if (name === 'screen_state') answer = agentScreenReply(result.screen);
     if (answer && !seen.has(answer)) {
       seen.add(answer);
       answers.push(answer);
@@ -1432,7 +1692,9 @@ function agentCleanText(text) {
     // (siteIssues), (excludedCandidate), (gridId, scorePercent) 처럼 소문자로 시작하는 camelCase/snake_case 이름만 든 괄호
     .replace(/\s*\(\s*[a-z][a-zA-Z0-9_]*(?:\s*,\s*[a-z][a-zA-Z0-9_]*)*\s*\)/g, '')
     // 괄호 밖에 홀로 쓰인 camelCase 필드 이름 (대문자가 섞인 소문자 시작 단어만)
-    .replace(/\b(?:excludedCandidate|excludedCheck|targetCheck|siteIssues|findings|gridId|scorePercent|newlyReachedPopulation|beforeMinutes|afterMinutes|startNote|fitsSiteCriteria|omittedGridCount|overlapRatio|location)\b/g, '');
+    .replace(/\b(?:excludedCandidate|excludedCheck|targetCheck|siteIssues|findings|gridId|scorePercent|newlyReachedPopulation|beforeMinutes|afterMinutes|startNote|fitsSiteCriteria|omittedGridCount|overlapRatio|location|done|problems|screen)\b/g, '')
+    // control_screen 같은 내부 도구 이름
+    .replace(/\b[a-z]+(?:_[a-z]+)+\b/g, '');
   // 바로 앞 문장과 같은 문장이 이어지면 하나만 남긴다
   const sentences = out.split(/(?<=[.!?。]|다\.|요\.)(\s+)/);
   const kept = [];
