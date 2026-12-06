@@ -813,12 +813,48 @@ function showFacilities() {
   list.append(fragment);
 }
 
+let agentRouteVisible = false;
+
 function clearMapOverlays() {
+  if (agentRouteVisible) {
+    agentRouteVisible = false;
+    const pane = map.getPane('gridAnalysis');
+    if (pane) pane.style.opacity = '';
+    byId('mapLegend').hidden = state.mode !== 'reach';
+  }
   paths.clearLayers();
   pins.clearLayers();
   endpoints.clearLayers();
   map.closePopup();
   message('');
+}
+
+function drawAgentRoute(start, end, route, origin, destination, summary) {
+  cancelAnimationFrame(scheduled);
+  clearMapOverlays();
+  agentRouteVisible = true;
+  gridTooltip.remove();
+  const pane = map.getPane('gridAnalysis');
+  if (pane) pane.style.opacity = '.28';
+  byId('mapLegend').hidden = true;
+
+  const approach = start.residentialApproach?.path;
+  const departure = approach?.[0] ?? start.point;
+  const road = route.path.slice(1, -1);
+  const line = { renderer: overlay, color: '#1649a3', interactive: false, weight: 5 };
+  L.polyline(approach ? approach.concat(road) : road, { ...line, color: '#fff', weight: 9 }).addTo(paths);
+  L.polyline(approach ? approach.concat(road) : road, line).addTo(paths);
+  for (const segment of [[start.point, start.coordinate], [end.coordinate, end.point]]) {
+    if (routing.meters(...segment) > 1) {
+      L.polyline(segment, { ...line, weight: 3, dashArray: '4 5' }).addTo(paths);
+    }
+  }
+
+  endMarker({ ...origin, point: departure }, 'origin', '출발');
+  endMarker({ ...destination, point: end.point }, 'route-destination', '도착');
+  byId('currentStart').textContent = origin.name + ' → ' + destination.name;
+  message(summary);
+  return L.latLngBounds([...(approach || []), ...route.path]);
 }
 
 function edgeWarning(point, profile, speed) {
@@ -1196,7 +1232,8 @@ function selectCoverageGrid(point) {
   if (!analysisByGrid.size) return;
   const cell = gridAt(point, id => analysisByGrid.has(id));
   state.coverageGrid = cell?.grid_id ?? null;
-  renderCoverageProfile('거주 인구가 확인된 격자를 선택해 주세요.');
+  if (agentRouteVisible) renderCoverage();
+  else renderCoverageProfile('거주 인구가 확인된 격자를 선택해 주세요.');
   if (cell && window.matchMedia('(max-width: 730px)').matches) {
     byId('coveragePanel').scrollIntoView({ block: 'start' });
   }
@@ -1810,7 +1847,8 @@ byId('coverageGridChoice').addEventListener('change', event => {
   if (!cell) return;
   state.coverageGrid = cell.grid_id;
   if (!map.getBounds().contains(cell.bounds)) map.panTo(cell.point, { animate: false });
-  renderCoverageProfile();
+  if (agentRouteVisible) renderCoverage();
+  else renderCoverageProfile();
 });
 
 function fillFacilityTypes(select, types, selected) {

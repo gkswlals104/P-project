@@ -226,6 +226,171 @@ function toolTimeToNearest({ type, ...args } = {}) {
   };
 }
 
+const ROUTE_TYPE_ALIASES = new Map([
+  ['경찰서', '경찰시설'], ['지구대', '경찰시설'], ['파출소', '경찰시설'],
+  ['초등학교', '학교'], ['중학교', '학교'], ['고등학교', '학교'],
+  ['슈퍼', '장보기'], ['슈퍼마켓', '장보기'],
+]);
+let agentLastRoute = null;
+
+function agentRoutePlace(query, model) {
+  const text = String(query ?? '').trim();
+  const coordinates = /^\s*\[?(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\]?\s*$/.exec(text);
+  if (coordinates) {
+    return { name: text, point: coordinates.slice(1).map(Number), fromMap: true };
+  }
+  const local = text.replace(/^(?:서울(?:특별시|시)?\s+)?관악구\s+/, '');
+  const options = [...choices(text, 'placeSearch'), ...(local !== text ? choices(local, 'placeSearch') : [])];
+  const key = normalize(local);
+  if (!key) return null;
+  const exact = options.find(place => place.nameKey === key)
+    ?? options.find(place => place.aliasKeys.includes(key) || place.addressKey === key);
+  if (exact) return exact;
+  // A building number must match in full. Do not turn "5" into "50".
+  if (/\d$/.test(local)) return null;
+  const first = options[0];
+  if (!first || options.some(place => place.nameKey !== first.nameKey)) return null;
+  return model.bounds.contains(first.point) ? first : null;
+}
+
+function agentRouteGrid(gridId) {
+  const cell = getGridCells().find(item => item.grid_id === gridId && item.population > 0);
+  return cell && { gridId, point: cell.point, name: '격자 ' + gridId };
+}
+
+function agentRouteOrigin(query, model) {
+  const text = String(query ?? '').trim();
+  if (text && !/^(?:여기|거기|이곳|(?:현재|지금)(?: 선택한)?\s*(?:위치|장소|격자|출발지)|이\s*격자|같은\s*출발지)$/.test(text)) {
+    const grid = /^(?:격자\s*)?([가-힣]{2}\d{6})$/.exec(text);
+    return grid ? agentRouteGrid(grid[1]) : agentRoutePlace(text, model);
+  }
+  if (/^같은\s*출발지$/.test(text)) return agentLastRoute?.origin;
+  if (state.mode === 'coverage') return agentRouteGrid(state.coverageGrid);
+  return state.mode === 'scenario' ? scenario.origin : state.reach;
+}
+
+function agentRouteAccesses(place, model) {
+  const { network, access, bounds } = model;
+  if (!place || !bounds.contains(place.point)) return [];
+  if (place.gridId) return [gridAccess.originFor(model, place.gridId)].filter(Boolean);
+  if (place.facility || place.entrance) {
+    const points = place.entrance ? [place.point] : place.facility.entrances;
+    const entrances = place.entrance ? points.map(point => routing.snap(network, point, GATE_SNAP_M)).filter(Boolean)
+      : access.get(place.facility) ?? points.map(point => routing.snap(network, point, GATE_SNAP_M)).filter(Boolean);
+    if (entrances.length) return entrances;
+    // Where a recorded entrance is too far to attach, finish at the network itself.
+    return points.map(point => routing.snap(network, point, ORIGIN_SNAP_M)).filter(Boolean)
+      .map(snap => ({ ...snap, point: snap.coordinate, distance: 0, roadside: true }));
+  }
+  const surveyed = startFor(network, access, place);
+  if (surveyed) return [surveyed];
+  // Address and building records can have a reference point but no mapped entrance.
+  if (place.searchPlace && !['아파트 단지', '공동주택'].includes(place.kind)) {
+    return [routing.snap(network, place.point, ORIGIN_SNAP_M)].filter(Boolean);
+  }
+  return [];
+}
+
+function agentRouteOptions(query, model) {
+  const key = normalize(query).replace(/^(?:가장)?가까운/, '');
+  const typeLabel = ROUTE_TYPE_ALIASES.get(key) ?? key;
+  const type = [...SCENARIO_FACILITY_TYPES].find(([id, entry]) =>
+    normalize(id) === typeLabel || normalize(entry.label) === typeLabel ||
+    entry.facilityTypes.some(value => normalize(value) === typeLabel));
+  const specificSchool = /^(?:초등학교|중학교|고등학교)$/.test(key);
+  const facilities = type ? facilitiesOfType(model.access, type[0])
+    : [...model.access].filter(([facility]) => normalize(facility.type) === key);
+  if (specificSchool) return facilities.filter(([facility]) => facility.name.endsWith(key)
+    && (key !== '중학교' || !facility.name.endsWith('고등학교')));
+  if (type || facilities.length) return facilities;
+  const place = agentRoutePlace(query, model);
+  return place ? [[place, agentRouteAccesses(place, model)]] : [];
+}
+
+function agentParseRouteRequest(text) {
+  if (!/(?:경로|길찾기|가는\s*(?:길|방법)|어떻게\s*가)/.test(text) ||
+      /경로\s*말고|(?:몇\s*분|얼마나\s*걸|소요\s*시간)/.test(text) && !/보여|그려|시각화/.test(text)) return null;
+  const transport = /자전거(?:로|를\s*타고|\s*기준|(?=\s*(?:경로|길)))/.test(text) ? '자전거'
+    : /도보(?:로|\s*기준|(?=\s*(?:경로|길)))|걸어서/.test(text) ? '도보' : undefined;
+  const stairs = /계단(?:을|은)?\s*(포함|제외|빼|피|없이)/.exec(text);
+  const ask = text.replace(/^\s*(?:그럼\s+|이번엔\s+|그리고\s+)*/, '')
+    .replace(/도보(?:로|\s*기준(?:으로)?)|자전거(?:로|를\s*타고|\s*기준(?:으로)?)|걸어서/g, '')
+    .replace(/계단(?:을|은)?\s*(?:포함(?:하고|해서)?|제외(?:하고|해서)?|빼고|피해서|없이)/g, '')
+    .replace(/지도(?:에서|에)\s*/g, '').trim().replace(/^(여기|거기)서\s+/, '$1에서 ');
+  const endpoints = /^(.*?)(?:부터|에서|\s*(?:→|->)\s*)\s*(.+?)(?:까지|(?:으?로)?\s+가는\s*(?:길|경로|방법)|\s+경로)/.exec(ask);
+  const target = /^(.+?)(?:까지|으?로\s+가는\s*(?:길|경로|방법))/.exec(ask);
+  const destination = (endpoints?.[2] ?? target?.[1])?.trim();
+  if (!destination) {
+    if (agentLastRoute && /(?:같은|방금|아까)\s*(?:그\s*)?경로/.test(ask)) {
+      return { destination: agentLastRoute.query, usePreviousOrigin: true, transport,
+        avoidStairs: stairs ? stairs[1] !== '포함' : undefined };
+    }
+    return null;
+  }
+  return { origin: endpoints?.[1].trim(), destination, transport,
+    avoidStairs: stairs ? stairs[1] !== '포함' : undefined };
+}
+
+async function toolShowRoute({ origin, destination, transport, avoidStairs, speed, usePreviousOrigin } = {}) {
+  if (!destination) return { ok: false, message: '어디까지 가는 경로를 볼까요? 시설명이나 주소를 알려주세요.' };
+  const previousOrigin = agentRouteVisible || usePreviousOrigin ? agentLastRoute?.origin : null;
+  const controls = await toolControlScreen({ transport, speed, avoidStairs });
+  if (controls.problems.length) return { ok: false, message: controls.problems.join(' · ') };
+  if (agentRouteVisible) renderMode();
+  const model = agentActiveModel();
+  const place = (!origin || /^(?:같은\s*출발지|여기|거기|이곳)$/.test(origin)) && previousOrigin
+    ? previousOrigin : agentRouteOrigin(origin, model);
+  if (!place) return { ok: false, message: origin
+    ? '출발지 ‘' + origin + '’을 특정하지 못했어요. 전체 시설명이나 주소를 알려주세요.'
+    : '출발지를 지도에서 선택하거나, 채팅에 출발지와 목적지를 함께 알려주세요.' };
+  const starts = agentRouteAccesses(place, model);
+  if (!starts.length) return { ok: false, message: '‘' + place.name + '’에서 현재 이동 조건으로 도로망에 연결되는 위치를 확인하지 못했어요.' };
+  const destinations = agentRouteOptions(destination, model);
+  if (!destinations.length) {
+    return { ok: false, message: '목적지 ‘' + destination + '’을 특정하지 못했어요. 전체 시설명이나 주소를 알려주세요.' };
+  }
+  const { network, speed: travelSpeed, walkingSpeed } = model;
+  let best = null;
+  for (const start of starts) {
+    const search = routing.explore(network, start, travelSpeed, Infinity, walkingSpeed);
+    for (const [target, accesses] of destinations) {
+      const arrival = timeTo(network, search, accesses);
+      if (arrival && (!best || arrival.seconds < best.seconds)) {
+        best = { start, end: arrival.access, target, search, seconds: arrival.seconds };
+      }
+    }
+  }
+  if (!best) {
+    return { ok: false, message: '‘' + place.name + '’에서 ‘' + destination
+      + '’까지 ' + agentTravel().label + ' 조건으로 연결되는 경로를 지도 데이터에서 확인하지 못했어요.' };
+  }
+
+  const { start, end, target, search } = best;
+  const route = routing.route(network, search, end);
+  const shownOrigin = start.roadside ? { ...place, name: place.name + ' 인근 도로' } : place;
+  const shownDestination = end.roadside ? { ...target, name: target.name + ' 인근 도로' } : target;
+  const distance = numberOf(Math.round(route.distance)) + 'm';
+  const estimate = routing.meters(start.point, start.coordinate) > 1 || end.distance > 1;
+  const roadside = Boolean(start.roadside || end.roadside);
+  const summary = gridTime(route.seconds) + ' · ' + distance + ' · ' + (route.seconds <= MAX_TIME ? '15분 이내' : '15분 초과');
+  agentClearGridHighlight();
+  agentFitBoundsVisible(drawAgentRoute(start, end, route, shownOrigin, shownDestination, summary));
+  agentLastRoute = { origin: place, query: destination, destination: target.name };
+  return { ok: true, mapShown: true, from: shownOrigin.name, to: shownDestination.name,
+    summary, estimate, roadside, travel: agentTravel().label };
+}
+
+function agentRouteReply(result) {
+  if (!result.ok) return result.message;
+  return [
+    '**' + result.from + ' → ' + result.to + '**',
+    result.travel + ' · ' + result.summary,
+    '지도에 출발점, 도착점과 경로선을 표시했어요.',
+    result.roadside && '출입구까지 이어지는 통행로가 확인되지 않아 인근 도로를 기준으로 계산했어요.',
+    result.estimate && '점선은 장소 좌표와 도로망 사이의 추정 연결 구간이에요.',
+  ].filter(Boolean).join('\n');
+}
+
 // ⑥ 시설유형별 약점 — 관악구 전체에서 어떤 분야(상업/의료/교육·보육/문화·여가/행정·복지)가
 // 가장 부족한지, 분야별로 15분 내 완전히 도달 가능한 인구 비율을 집계해 약한 순으로 반환한다.
 function toolCategoryWeakness() {
@@ -940,6 +1105,7 @@ window.GwanakAgent.tools = {
   equity_grids: toolEquityGrids,
   diagnose_grid: toolDiagnoseGrid,
   time_to_nearest: toolTimeToNearest,
+  show_route: toolShowRoute,
   category_weakness: toolCategoryWeakness,
   compare_candidates: toolCompareCandidates,
   compare_scenario: toolCompareScenario,
@@ -949,6 +1115,25 @@ window.GwanakAgent.tools = {
 };
 
 const AGENT_TOOL_SCHEMAS = [
+  {
+    type: 'function',
+    function: {
+      name: 'show_route',
+      description: '두 지점 사이의 실제 도로망 경로를 계산해 지도에 출발·도착 표시와 경로선을 그린다. 15분이 넘는 경로도 계산한다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          origin: { type: 'string', description: '출발지의 시설명·주소·격자 번호·위경도. 사용자가 출발지를 생략하면 이 항목을 보내지 않는다.' },
+          destination: { type: 'string', description: '도착지의 시설명·주소·위경도. 학교 등 시설 유형만 보내면 가장 빨리 갈 수 있는 해당 시설을 찾는다.' },
+          transport: { type: 'string', description: '사용자가 지정했을 때만 도보 또는 자전거로 설정한다.' },
+          avoidStairs: { type: 'boolean', description: '계단 제외는 true, 계단 포함은 false. 사용자가 지정하지 않으면 보내지 않는다.' },
+          speed: { type: 'number', description: '사용자가 수치를 지정했을 때만 보낸다. 도보는 m/s, 자전거는 km/h다.' },
+          usePreviousOrigin: { type: 'boolean', description: '직전 경로의 출발지를 다시 써 달라고 했을 때만 true.' },
+        },
+        required: ['destination'],
+      },
+    },
+  },
   {
     type: 'function',
     function: {
@@ -1123,6 +1308,7 @@ const AGENT_SYSTEM_PROMPT = [
   '관악구 분석과 관계없거나 뜻을 알 수 없는 입력은 무리하게 분석하지 말고 짧게 도움 범위를 안내해.',
   '시간과 경로는 현재 지도의 이동수단·속도·계단 설정으로 계산해. 바뀐 화면의 조건은 시스템이 주는 현재 지도 정보를 사용하고 도보로 단정하지 마.',
   '처음 나온 정확한 장소명은 query로, 명시된 격자 번호는 gridId로 넘겨. "지도 1번" 같은 후속 질문은 rank에 번호만 넘긴다. "대표 격자"는 단지 검색의 대표 격자를 뜻한다.',
+  '특정 목적지로 가는 길, 경로를 그려 달라는 요청, 두 장소 사이 길찾기는 반드시 show_route로 계산해. 장소명과 주소는 사용자의 표현을 그대로 전달해. 이동수단·속도·계단도 같은 호출의 인수로 보내. 경로 요청을 사각지대나 15분 도달 범위 표시로 대체하지 마.',
   '여러 시설의 이동시간을 물으면 시설 유형마다 time_to_nearest를 호출해. 분과 초를 재계산하지 말고 도구가 준 시간을 유지해.',
   '생활권 점수는 분석 가능한 분야들의 대표 서비스 중 15분 안에 닿는 비율의 평균이야. 분야별 완전 도달 비율은 해당 분야의 대표 서비스 전부에 도달하는 인구의 비율이야.',
   '인구 조건을 넣은 격자 조회는 equity_grids를 쓰고, 점수가 낮은 순서면 order=score를 지정해. 순번을 다시 매기지 마.',
@@ -1149,6 +1335,7 @@ function agentPrompt() {
     representative ? '현재 ' + place.place.name + '의 대표 격자 · ' + representative.grid_id : '',
     agentLastRankedGrids.length ? '최근 지도 순번 · ' + agentLastRankedGrids.map(item => item.rank + '번 ' + item.gridId).join(', ') : '',
     lastScenario,
+    agentLastRoute ? '최근 경로 · ' + agentLastRoute.origin.name + ' → ' + agentLastRoute.destination : '',
   ].filter(Boolean).join('\n');
 }
 
@@ -1212,6 +1399,7 @@ const AGENT_TOOL_STATUS = {
   equity_grids: '혜택이 부족한 인구 밀집 격자 분석 중',
   diagnose_grid: '15분 생활권 진단 중',
   time_to_nearest: '가장 가까운 시설까지 경로 계산 중',
+  show_route: '출발지부터 목적지까지 경로 계산 중',
   category_weakness: '분야별 부족도 집계 중',
   show_candidates_on_map: '지도에 후보 표시 중',
   control_screen: '화면 조작 중',
@@ -1500,6 +1688,7 @@ function agentReplyFromResults(results) {
     else if (result.ok === false) answer = result.message;
     else if (rankTools.has(name)) answer = agentRankReply(result, shown);
     else if (name === 'time_to_nearest') answer = agentNearestReply(result);
+    else if (name === 'show_route') answer = agentRouteReply(result);
     else if (name === 'diagnose_grid') answer = agentDiagnosisReply(result);
     else if (name === 'compare_candidates' || name === 'compare_scenario') answer = agentScenarioReply(result, name === 'compare_candidates');
     else if (name === 'show_candidates_on_map') {
@@ -1630,8 +1819,27 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
   return text;
 }
 
+function agentTrimHistory() {
+  // 대화가 길어지면 앞부분을 잘라내되, 도구 호출/응답 쌍이 끊기지 않도록 사용자 질문에서 시작하게 맞춘다.
+  if (agentHistory.length > 20) {
+    agentHistory.splice(0, agentHistory.length - 20);
+    while (agentHistory.length && !(agentHistory[0].role === 'user' && agentHistory[0].parts.some(part => typeof part.text === 'string'))) {
+      agentHistory.shift();
+    }
+  }
+}
+
 async function agentAsk(userMessage, { signal, onStatus } = {}) {
   const config = window.GWANAK_AGENT_CONFIG;
+  const explicitRoute = agentParseRouteRequest(userMessage);
+  if (explicitRoute && !/\d+(?:\.\d+)?\s*(?:m\s*\/\s*s|km\s*\/\s*h|mps|킬로미터|미터\s*속도)|속도/.test(userMessage)) {
+    onStatus?.(AGENT_TOOL_STATUS.show_route);
+    const result = await agentTimed('도구 show_route', AGENT_TOOL_TIMEOUT_MS, signal, () => toolShowRoute(explicitRoute));
+    const reply = agentRouteReply(result);
+    agentHistory.push({ role: 'user', parts: [{ text: userMessage }] }, { role: 'model', parts: [{ text: reply }] });
+    agentTrimHistory();
+    return reply;
+  }
   if (!config?.apiKey) {
     return '에이전트 API 키가 설정되지 않았어요. dist/agent-config.js 파일에 발급받은 키를 넣어주세요 (agent-config.example.js 참고).';
   }
@@ -1647,13 +1855,7 @@ async function agentAsk(userMessage, { signal, onStatus } = {}) {
       try {
         const text = await agentRunTurn(config, signal, onStatus, order.slice(start), canSwitch,
           start > 0 ? '다른 AI 모델로 다시 질문 중' : '질문 이해 중');
-        // 대화가 길어지면 앞부분을 잘라내되, 도구 호출/응답 쌍이 끊기지 않도록 사용자 질문에서 시작하게 맞춘다.
-        if (agentHistory.length > 20) {
-          agentHistory.splice(0, agentHistory.length - 20);
-          while (agentHistory.length && !(agentHistory[0].role === 'user' && agentHistory[0].parts.some(part => typeof part.text === 'string'))) {
-            agentHistory.shift();
-          }
-        }
+        agentTrimHistory();
         console.info('[agent] 전체 응답 시간 — ' + ((performance.now() - askStarted) / 1000).toFixed(1) + '초');
         return text;
       } catch (err) {

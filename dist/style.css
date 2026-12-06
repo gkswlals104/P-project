@@ -248,6 +248,7 @@ input[type=search]::placeholder { color: #5b6f78; }
 .map-label { padding: 0; background: none; border: 0; box-shadow: none; font-family: inherit; font-size: 13px; font-weight: 700; line-height: 1.2; color: #4e6671; text-shadow: 0 1px #fff, 1px 0 #fff, 0 -1px #fff, -1px 0 #fff; white-space: nowrap; pointer-events: none; }
 .map-label.leaflet-tooltip::before { display: none; }
 .selected-map-marker { --pin-color: #123e73; --pin-halo: #123e7338; cursor: pointer; }
+.selected-map-marker--route-destination { --pin-color: #6750a4; --pin-halo: #6750a438; }
 .selected-map-marker--scenario-current { --pin-color: #536473; --pin-halo: #53647338; }
 .selected-map-marker--scenario-one { --pin-color: #f1c332; --pin-halo: #af800e55; --pin-ink: #453300; }
 .selected-map-marker--scenario-two { --pin-color: #a24c17; --pin-halo: #a24c1738; }
