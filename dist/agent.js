@@ -17,6 +17,18 @@ function agentActiveModel() {
   return activeRouting();
 }
 
+const numberOf = value => Number(value).toLocaleString('ko-KR');
+
+function agentTravel() {
+  const profile = profiles[state.transport];
+  const speed = state.speeds[state.transport].toFixed(profile.digits) + ' ' + profile.unit;
+  return {
+    transport: profile.name,
+    label: profile.name + ' · ' + speed + ' · ' + (state.avoidStairs ? '계단 제외' : '계단 포함'),
+    key: JSON.stringify([state.transport, state.speeds.foot, state.speeds.bicycle, state.avoidStairs]),
+  };
+}
+
 function agentGridScore(model, cell) {
   const values = [];
   for (const category of COVERAGE_CATEGORIES) {
@@ -98,6 +110,7 @@ function toolSearchPlace({ query }) {
   const matches = choices(query, 'coverageSearch');
   if (!matches.length) return { ok: false, message: `"${query}"에 해당하는 장소를 찾지 못했어요.` };
   const place = matches[0];
+  agentClearGridHighlight();
   selectCoverageLocation(place);
   const cell = state.coverageLocation?.cells?.[0];
   if (!cell) return { ok: false, message: `"${place.name}"은 찾았지만 거주 인구가 있는 격자를 확인하지 못했어요.` };
@@ -121,135 +134,95 @@ function toolSearchPlace({ query }) {
   };
 }
 
-// ④ 우선순위 — 점수가 가장 낮은(개선이 시급한) 격자를 인구와 함께 반환한다.
-function toolTopPriorityGrids({ limit = 5 } = {}) {
+let agentLastRankedGrids = [];
+
+function agentRankGrids({ minPopulation = 1, maxScore = 100, order = 'score', limit = 5 } = {}) {
   const model = agentActiveModel();
-  const scored = agentAllGridScores(model).filter(row => row.score !== null);
-  scored.sort((a, b) => a.score - b.score || b.cell.population - a.cell.population);
-  return scored.slice(0, Math.max(1, Math.min(limit, 20))).map(row => ({
-    gridId: row.cell.grid_id,
-    population: row.cell.population,
-    scorePercent: Math.round(row.score * 100),
+  const scored = agentAllGridScores(model).filter(({ cell, score }) =>
+    score !== null && cell.population >= minPopulation && score * 100 <= maxScore);
+  scored.sort((a, b) => (order === 'population' ? b.cell.population - a.cell.population || a.score - b.score
+    : a.score - b.score || b.cell.population - a.cell.population) || a.cell.grid_id.localeCompare(b.cell.grid_id));
+  const rows = scored.slice(0, Math.max(1, Math.min(limit, 20))).map(({ cell, score }, index) => ({
+    rank: index + 1, gridId: cell.grid_id, population: cell.population, scorePercent: Math.round(score * 100),
   }));
+  return { rows, order, minPopulation, maxScore, travel: agentTravel().label };
 }
 
-// ⑧ 형평성 — 인구는 많은데 점수는 낮은 격자를 인구순으로 반환한다.
-function toolEquityGrids({ minPopulation = 300, maxScore = 50, limit = 5 } = {}) {
-  const model = agentActiveModel();
-  const scored = agentAllGridScores(model).filter(row =>
-    row.score !== null && row.cell.population >= minPopulation && row.score * 100 <= maxScore);
-  scored.sort((a, b) => b.cell.population - a.cell.population);
-  return scored.slice(0, Math.max(1, Math.min(limit, 20))).map(row => ({
-    gridId: row.cell.grid_id,
-    population: row.cell.population,
-    scorePercent: Math.round(row.score * 100),
-  }));
+function toolTopPriorityGrids({ limit } = {}) {
+  return agentRankGrids({ limit });
 }
 
-// ⑤ 원인 진단 — 장소명 또는 격자 ID로 왜 점수가 낮은지, 어떤 분야가 부족하고 가장 가까운 시설까지
-// 얼마나 걸리는지를 반환한다.
-function toolDiagnoseGrid({ query, gridId } = {}) {
-  let targetGridId = gridId;
-  let place;
-  if (!targetGridId) {
-    if (!query) return { ok: false, message: '격자 ID나 장소명을 알려주세요.' };
-    const matches = choices(query, 'coverageSearch');
-    if (!matches.length) return { ok: false, message: `"${query}"에 해당하는 장소를 찾지 못했어요.` };
-    place = matches[0];
-    selectCoverageLocation(place);
-    const cell = state.coverageLocation?.cells?.[0];
-    if (!cell) return { ok: false, message: `"${place.name}"은 찾았지만 거주 인구가 있는 격자를 확인하지 못했어요.` };
-    targetGridId = cell.grid_id;
+function toolEquityGrids({ minPopulation = 300, maxScore = 50, limit, order = 'population' } = {}) {
+  return agentRankGrids({ minPopulation, maxScore, limit, order: order === 'score' ? 'score' : 'population' });
+}
+
+function agentFindGrid({ query, gridId, rank }) {
+  if (rank != null) {
+    const item = agentLastRankedGrids.find(row => row.rank === rank);
+    if (!item) return { message: '최근 지도 격자 결과에서 ' + rank + '번을 찾지 못했어요.' };
+    gridId = item.gridId;
   }
+  if (gridId) {
+    const cell = getGridCells().find(item => item.grid_id === gridId);
+    if (!cell) return { message: '격자 ' + gridId + '를 찾지 못했어요.' };
+    if (!(cell.population > 0)) return { message: '격자 ' + gridId + '는 거주 인구가 확인된 분석 격자가 아니에요.' };
+    return { cell };
+  }
+  if (!query) {
+    const cell = getGridCells().find(item => item.grid_id === state.coverageGrid);
+    return cell ? { cell } : { message: '장소명이나 격자 번호를 알려주세요.' };
+  }
+  const place = choices(query, 'coverageSearch')[0];
+  if (!place) return { message: '"' + query + '"에 해당하는 장소를 찾지 못했어요.' };
+  agentClearGridHighlight();
+  selectCoverageLocation(place);
+  const cell = state.coverageLocation?.cells?.[0];
+  return cell ? { cell, place } : { message: '"' + place.name + '"에서 거주 격자를 확인하지 못했어요.' };
+}
+
+function toolDiagnoseGrid(args = {}) {
+  const { cell, place, message } = agentFindGrid(args);
+  if (!cell) return { ok: false, message };
   const model = agentActiveModel();
-  const { gaps, unresolved } = gridAccess.diagnose(model, targetGridId, COVERAGE_CATEGORIES, null);
-  if (!gaps.length) {
-    return {
-      ok: true,
-      gridId: targetGridId,
-      place: place?.name ?? null,
-      message: unresolved
-        ? '일부 시설 유형은 도로망에 연결된 수록 출입구가 없어 도달 여부를 확인하기 어려워요.'
-        : '이 격자는 대표 서비스 전 분야에 15분 안에 도달할 수 있어요.',
-      gaps: [],
-    };
+  const details = { gridId: cell.grid_id, population: cell.population, place: place?.name ?? null, travel: agentTravel().label };
+  agentDiagnoseGridOnMap(cell);
+  if (!gridAccess.originFor(model, cell.grid_id)) {
+    return { ok: true, ...details, message: '이 격자에서 현재 이동 조건으로 도로망에 연결되는 경로를 확인하지 못했어요.' };
   }
+  const { gaps, unresolved } = gridAccess.diagnose(model, cell.grid_id, COVERAGE_CATEGORIES, null);
   return {
-    ok: true,
-    gridId: targetGridId,
-    place: place?.name ?? null,
+    ok: true, ...details, unresolved,
     gaps: gaps.map(gap => ({
-      label: gap.label,
-      facilityName: gap.facilityName ?? null,
-      seconds: gap.seconds,
-      overByMinutes: gap.seconds != null ? Math.round((gap.seconds - MAX_TIME) / 60) : null,
-      distanceMeters: gap.distance != null ? Math.round(gap.distance) : null,
-      detour: gap.detour ?? false,
+      label: gap.label, facilityName: gap.facilityName ?? null,
+      time: gridTime(gap.seconds),
+      overBy: gap.seconds != null ? gridTime(gap.seconds - MAX_TIME) : null,
+      distance: gap.distance != null ? diagnosisDistance(gap.distance) : null,
+      directDistance: gap.detour ? diagnosisDistance(gap.directDistance) : null,
+      flatTime: gap.slopeDelay ? gridTime(gap.flatSeconds) : null,
     })),
   };
 }
 
-// ② 거리/시간 질의 — 특정 장소에서 지정한 시설 유형까지 가장 가까운 시설의 실제 이동 시간을
-// 15분 기준과 무관하게 계산한다 (diagnose_grid의 탐색 로직을 15분 제한 없이 일반화한 버전).
-function toolTimeToNearest({ query, gridId, type } = {}) {
+function toolTimeToNearest({ type, ...args } = {}) {
   if (!type) return { ok: false, message: '찾을 시설 유형(예: 병원, 도서관)을 알려주세요.' };
-  let targetGridId = gridId;
-  let place;
-  if (!targetGridId) {
-    if (!query) return { ok: false, message: '출발지(장소명 또는 격자 ID)를 알려주세요.' };
-    const matches = choices(query, 'coverageSearch');
-    if (!matches.length) return { ok: false, message: `"${query}"에 해당하는 장소를 찾지 못했어요.` };
-    place = matches[0];
-    selectCoverageLocation(place);
-    const cell = state.coverageLocation?.cells?.[0];
-    if (!cell) return { ok: false, message: `"${place.name}"은 찾았지만 거주 인구가 있는 격자를 확인하지 못했어요.` };
-    targetGridId = cell.grid_id;
-  }
+  const { cell, place, message } = agentFindGrid(args);
+  if (!cell) return { ok: false, message };
+  const { scenarioType, matchedEntry } = agentResolveScenarioType(type);
+  if (!scenarioType) return { ok: false, message: '"' + type + '"에 해당하는 시설 유형을 찾지 못했어요.' };
   const model = agentActiveModel();
-  const origin = gridAccess.originFor(model, targetGridId);
-  if (!origin) return { ok: false, message: '해당 격자의 출발 지점을 도로망에서 찾지 못했어요.' };
-
-  let matchedTypes = null;
-  let matchedLabel = null;
-  outer: for (const category of COVERAGE_CATEGORIES) {
-    for (const [label, types] of category.services) {
-      if (label.includes(type) || type.includes(label)) {
-        matchedTypes = types;
-        matchedLabel = label;
-        break outer;
-      }
-    }
-  }
-  if (!matchedTypes) return { ok: false, message: `"${type}"에 해당하는 시설 유형을 찾지 못했어요.` };
-
+  const details = {
+    gridId: cell.grid_id, place: place?.name ?? null, label: matchedEntry.label, travel: agentTravel().label,
+  };
+  agentDiagnoseGridOnMap(cell, matchedEntry.label);
+  const origin = gridAccess.originFor(model, cell.grid_id);
+  if (!origin) return { ok: true, ...details, message: '해당 격자의 출발 지점을 도로망에서 찾지 못했어요.' };
   const { network, access, speed, walkingSpeed } = model;
   const search = routing.explore(network, origin, speed, Infinity, walkingSpeed);
-  let best;
-  for (const [facility, entrances] of access) {
-    if (!matchedTypes.includes(facility.type)) continue;
-    for (const entrance of entrances) {
-      const arrival = routing.arrive(network, search, entrance);
-      if (Number.isFinite(arrival.seconds) && (!best || arrival.seconds < best.seconds)) {
-        best = { ...arrival, entrance, facilityName: facility.name };
-      }
-    }
-  }
-  if (!best) {
-    return {
-      ok: true, gridId: targetGridId, place: place?.name ?? null, label: matchedLabel,
-      message: `"${matchedLabel}" 유형의 도달 가능한 시설을 찾지 못했어요.`,
-    };
-  }
+  const best = nearestScenarioFacility(network, search, facilitiesOfType(access, scenarioType));
+  if (!best) return { ok: true, ...details, message: '현재 도로망에서 ' + matchedEntry.label + ' 시설에 도달하는 경로를 확인하지 못했어요.' };
   return {
-    ok: true,
-    gridId: targetGridId,
-    place: place?.name ?? null,
-    label: matchedLabel,
-    facilityName: best.facilityName,
-    seconds: Math.round(best.seconds),
-    minutes: Math.round(best.seconds / 60),
-    distanceMeters: Math.round(best.distance),
-    within15min: best.seconds <= MAX_TIME,
+    ok: true, ...details, facilityName: best.facility.name, time: gridTime(best.seconds),
+    distanceMeters: Math.round(routing.arrive(network, search, best.access).distance), within15min: best.seconds <= MAX_TIME,
   };
 }
 
@@ -277,6 +250,7 @@ function toolCategoryWeakness() {
 // 두 곳을 추천한다 (recommend()를 그대로 사용, 기존 "개선안 비교" 탭과 같은 로직).
 async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onStatus } = {}) {
   const model = agentActiveModel();
+  const travel = agentTravel();
   let place;
   if (gridId) {
     // 앞 단계(격자 찾기·진단)에서 받은 격자 번호로 바로 검토한다
@@ -294,7 +268,7 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
   let start = place.gridId ? gridAccess.originFor(model, place.gridId) : startFor(model.network, model.access, place);
   let startNote = null;
   let mapOrigin = place.gridId ? { name: place.name, point: place.point, gridId: place.gridId } : place;
-  if (!start) {
+  if (!start && !gridId) {
     // '신림동'처럼 넓은 지명은 대표 지점이 도로에서 멀어 연결이 안 될 수 있다.
     // 그럴 때는 대표 지점에서 가장 가까운 거주 격자를 기준점으로 삼는다.
     const nearby = getGridCells().filter(cell => cell.population > 0)
@@ -315,18 +289,8 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
   if (!type) {
     return { ok: false, message: '검토할 시설 유형(type)이 없어요. 직전 진단에서 부족했던 분야(예: 생활체육, 보건소, 경찰시설)를 type으로 넣거나, 사용자에게 어떤 시설을 검토할지 물어보세요.' };
   }
-  let scenarioType = null;
-  let matchedEntry = null;
-  {
-    for (const [key, entry] of SCENARIO_FACILITY_TYPES) {
-      if (entry.label.includes(type) || type.includes(entry.label) || key.includes(type)) {
-        scenarioType = key;
-        matchedEntry = entry;
-        break;
-      }
-    }
-    if (!matchedEntry) return { ok: false, message: `"${type}"에 해당하는 시설 유형을 찾지 못했어요.` };
-  }
+  const { scenarioType, matchedEntry } = agentResolveScenarioType(type);
+  if (!scenarioType) return { ok: false, message: '"' + type + '"에 해당하는 시설 유형을 찾지 못했어요.' };
 
   const existing = facilitiesOfType(model.access, scenarioType).filter(([, entrances]) => entrances.length);
   if (!existing.length) {
@@ -348,10 +312,10 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
     ...recommendationData, parcels: recommendationParcels, nearbyWalk: candidateData.nearbyWalk,
     matchesParcel: ({ point, pnu }) => candidateData.compare(point).parcel.pnu === pnu,
     limit: MAX_TIME, gateDistance: GATE_SNAP_M, includeConstrained: true,
-    signal, onProgress: checked => onStatus?.(`후보 부지 계산 중 · 필지 ${checked.toLocaleString('ko-KR')}곳 검토`),
+    signal, onProgress: checked => onStatus?.(`후보 부지 계산 중 · 부지 기준 통과 ${checked.toLocaleString('ko-KR')}곳`),
   });
 
-  const { recommendations, regionalPopulation, reviewPopulation, checked, minArea } = result;
+  const { recommendations, regionalPopulation, reviewPopulation, checked, minArea, withLocalBenefit } = result;
   const describe = r => ({
     name: r.name,
     pnu: r.pnu,
@@ -367,7 +331,7 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
   const [one, two] = recommendations;
   // 수혜 인구는 더 크지만 부지 기준 미달로 추천에서 빠진 필지
   const excludedCandidate = result.constrained ? {
-    description: '부지 기준을 충족하지 못해 추천에서 제외된 필지 중 수혜 인구가 가장 큰 곳 (추천 후보 아님)',
+    description: '검토한 예비 탈락 필지 중 부지 기준을 충족하지 못했지만 신규 수혜가 컸던 곳',
     ...describe(result.constrained),
     morePopulationThanCandidate1: one ? result.constrained.local - one.local : null,
   } : null;
@@ -379,7 +343,7 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
     const covers = r => !!r && (r.grids || []).some(g => g.gridId === targetGridId);
     const name = agentGridLocation(targetGridId) ?? targetGridId;
     const pop = row?.cell.population ?? null;
-    if (row && row.kind !== 'gap') {
+    if (row?.kind === 'reached') {
       targetCheck = { targetGridId, location: name, population: pop, status: 'already_reached',
         summary: `목표 지역(${name})은 이미 기존 ${matchedEntry.label} 시설에 15분 안에 갈 수 있어 신규 시설로 바뀌는 점이 없음` };
     } else {
@@ -390,8 +354,8 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
         solvedByExcludedParcel: byExcluded, status: solved ? 'solved' : 'not_solved',
         summary: solved
           ? `목표 지역(${name}, ${pop}명)은 ${[by1 && '후보1', by2 && '후보2'].filter(Boolean).join('·')}로 15분 안에 도달하게 됨`
-          : `추천 후보 두 곳으로는 목표 지역(${name}, ${pop}명)이 여전히 15분 안에 도달하지 못함. 후보의 수혜 주민은 목표 지역이 아닌 주변 격자 주민임`
-            + (byExcluded ? `. 목표 지역까지 닿는 곳은 부지 기준 미달로 제외된 필지(${result.constrained.name})뿐임 → 현행 부지 기준 안에서는 목표 지역을 해결할 수 없음` : ''),
+          : `제시된 추천 후보로는 목표 지역(${name}, ${pop}명)의 신규 15분 도달을 확인하지 못했어요.`
+            + (byExcluded ? ` 검토한 부지 중 목표 격자에 닿는 ${result.constrained.name}은 부지 기준을 충족하지 못했어요.` : ''),
       };
     }
   }
@@ -401,35 +365,37 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
       + `)는 부지 제약(${(excludedCandidate.site.parcel.siteIssues || []).join('; ') || excludedCandidate.site.parcel.status || '확인 불가'})으로 추천에서 제외됨`
     : null;
 
+  const scenarioView = { origin: mapOrigin, scenarioType, one, two, regionalPopulation, minArea, label: matchedEntry.label,
+    travel, kind: 'recommendation' };
   if (!recommendations.length) {
-    const base = { ok: true, place: place.name, startNote, label: matchedEntry.label, found: false, excludedCandidate,
-      findings: excludedFinding ? [excludedFinding] : [] };
-    if (regionalPopulation > 0) {
-      return { ...base,
-        message: `${matchedEntry.label} 15분 사각지대 인구 ${regionalPopulation}명. ` + (checked
-          ? `도로망에 연결된 부지 ${checked}곳을 검토했지만 조건을 만족하는 부지를 찾지 못했어요.`
-          : '면적·용도지역 등 부지 기준을 충족하는 후보를 찾지 못했어요.'),
-      };
-    }
-    if (reviewPopulation > 0) {
-      return { ...base,
-        message: `검토 지역 주민 ${reviewPopulation}명이 모두 기존 ${matchedEntry.label} 시설에 15분 안에 갈 수 있어요. 신규 수혜 인구는 0명이에요.`,
-      };
-    }
-    return { ...base, message: '이 출발지의 15분 검토 지역에서 분석 가능한 거주 격자를 찾지 못했어요.' };
+    const reason = regionalPopulation > 0
+      ? !checked ? '시설 유형별 부지 기준과 가상 출입구의 도로망 연결을 함께 충족한 필지를 찾지 못했어요.'
+        : !withLocalBenefit ? '부지 기준을 통과하고 도로망에 연결된 필지 ' + numberOf(checked)
+          + '곳을 계산했지만 검토 지역에서 새로 15분 안에 도달하는 주민이 생기는 곳을 찾지 못했어요.'
+          : '검토 지역에 신규 수혜를 만들 수 있는 필지는 있었지만, 가상 출입구가 해당 필지에 속하는 것으로 확인된 추천 후보를 찾지 못했어요.'
+      : reviewPopulation > 0 ? '검토 지역 주민 ' + people(reviewPopulation) + '이 이미 이 시설에 15분 안에 도달해요.'
+        : '이 출발지의 15분 검토 지역에서 분석 가능한 거주 격자를 찾지 못했어요.';
+    const mapShown = agentShowOnScenarioMap({ ...scenarioView, reason });
+    return {
+      ok: true, place: place.name, startNote, label: matchedEntry.label, travel: travel.label, found: false,
+      message: (regionalPopulation > 0 ? '검토 지역의 기존 15분 미도달 인구 ' + people(regionalPopulation) + '. ' : '') + reason,
+      targetCheck, excludedCandidate, excludedFinding, mapShown,
+    };
   }
-  agentShowOnScenarioMap({ origin: mapOrigin, scenarioType, one, two, regionalPopulation, minArea, label: matchedEntry.label });
   const candidate1 = describe(one);
   const candidate2 = two ? { ...describe(two), separationMetersFromCandidate1: Math.round(two.separationM) } : null;
-  const comparison = two ? agentCompareEvidence(candidate1, candidate2, one.grids || [], two.grids || []) : { findings: [] };
-  if (excludedFinding) comparison.findings.unshift(excludedFinding);
-  if (targetCheck?.status === 'not_solved') comparison.findings.unshift(targetCheck.summary);
+  const comparison = two ? agentCompareEvidence(candidate1, candidate2, one.grids || [], two.grids || []) : null;
+  const districtComparison = two ? agentCompareEvidence(candidate1, candidate2,
+    agentCandidateImpact(model, baseline, one.point).grids, agentCandidateImpact(model, baseline, two.point).grids) : null;
+  const mapShown = agentShowOnScenarioMap(scenarioView);
   return {
     ok: true,
     place: place.name,
     startNote,
     label: matchedEntry.label,
     found: true,
+    travel: travel.label,
+    mapShown,
     reviewArea: {
       description: '출발지에서 15분 안에 갈 수 있는 검토 지역',
       residentPopulation: reviewPopulation,
@@ -441,10 +407,10 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
     candidate2,
     excludedCandidate,
     targetCheck,
-    excludedCheck: excludedCandidate
-      ? `부지 기준을 아깝게 못 맞춘 필지 ${result.constrainedChecked ?? 0}곳 중 후보1보다 수혜 인구가 큰 곳이 있어 함께 비교함`
-      : `부지 기준을 아깝게 못 맞춘 필지(면적이 최소 기준의 70% 이상이고 주택이 없는 필지) ${result.constrainedChecked ?? 0}곳도 계산했지만, 후보1보다 수혜 인구가 큰 곳은 없음. 즉 부지 제약 때문에 더 좋은 곳을 놓친 경우는 없음`,
+    excludedFinding,
+    constrainedChecked: result.constrainedChecked ?? 0,
     comparison,
+    districtComparison,
   };
 }
 
@@ -485,14 +451,14 @@ function agentClearGridHighlight() {
 function agentHighlightGrids(items) {
   const cells = new Map(getGridCells().map(cell => [cell.grid_id, cell]));
   const rows = (items || []).filter(item => item?.gridId && cells.has(item.gridId)).slice(0, 20);
+  agentClearGridHighlight();
   if (!rows.length) return 0;
   agentGridLayer ??= L.layerGroup().addTo(map);
-  agentGridLayer.clearLayers();
   const bounds = L.latLngBounds([]);
   const escape = text => String(text).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-  rows.forEach((item, index) => {
+  rows.forEach(item => {
     const cell = cells.get(item.gridId);
-    const rank = String.fromCharCode(0x2460 + index); // ①②③…
+    const rank = String.fromCharCode(0x245f + item.rank); // ①②③…
     const name = item.location ?? '격자 ' + item.gridId;
     const facts = [];
     if (item.population != null) facts.push('인구 ' + Number(item.population).toLocaleString('ko-KR') + '명');
@@ -519,7 +485,7 @@ function agentHighlightGrids(items) {
       .addTo(agentGridLayer);
     L.marker(cell.point, {
       keyboard: true, bubblingMouseEvents: false, title: rank + ' ' + name, riseOnHover: true,
-      icon: L.divIcon({ className: 'agent-grid-badge', html: '<span>' + (index + 1) + '</span>', iconSize: [26, 26] }),
+      icon: L.divIcon({ className: 'agent-grid-badge', html: '<span>' + item.rank + '</span>', iconSize: [26, 26] }),
     }).on('click', open).addTo(agentGridLayer);
     bounds.extend(cell.bounds);
   });
@@ -528,41 +494,51 @@ function agentHighlightGrids(items) {
 }
 
 // 사각지대 탭으로 넘어가 해당 격자의 레이더 진단을 연다
-function agentDiagnoseGridOnMap(cell) {
-  try {
-    if (state.mode !== 'coverage') setMode('coverage');
-    const select = (tries = 0) => {
-      if (!analysisByGrid.size && tries < 20) return requestAnimationFrame(() => select(tries + 1));
-      selectCoverageGrid(L.latLng(cell.point[0], cell.point[1]));
-      map.setView(cell.point, Math.max(map.getZoom(), 16), { animate: false });
-    };
-    select();
-  } catch (err) {
-    console.warn('[agent] 격자 진단 열기 실패', err);
+function agentDiagnoseGridOnMap(cell, type) {
+  if (state.coverageLocation && !state.coverageLocation.cells.some(related => related.grid_id === cell.grid_id)) {
+    state.coverageLocation = null;
+    byId('coverageSearch').value = '';
+    delete selections.coverageSearch;
+    updateCoverageSearchResult();
   }
+  state.coverageGrid = cell.grid_id;
+  const service = COVERAGE_MAP_TYPES.get(type);
+  if (service) {
+    state.coverageType = byId('coverageType').value = type;
+    state.coverageGroup = service.group;
+  }
+  setMode('coverage');
+  map.setView(cell.point, Math.max(map.getZoom(), 16), { animate: false });
 }
 
 let agentLastScenario = null;
-function agentShowOnScenarioMap(args) {
-  agentLastScenario = args;
-  const { origin, scenarioType, one, two, regionalPopulation, minArea, label } = args;
-  agentClearGridHighlight();
+function agentShowOnScenarioMap(view) {
+  if (view.travel.key !== agentTravel().key) return false;
+  const { origin, scenarioType, one, two, regionalPopulation, minArea, label, kind, reason } = view;
+  const automatic = kind === 'recommendation';
   try {
+    agentClearGridHighlight();
     clearRecommendation();
     scenario.type = byId('scenarioType').value = scenarioType;
     scenario.origin = origin;
-    setPlaceInput('scenarioOrigin', origin);
-    scenario.one = { name: one.name, point: one.point };
-    scenario.two = two ? { name: two.name, point: two.point } : null;
+    if (origin) setPlaceInput('scenarioOrigin', origin);
+    else {
+      byId('scenarioOrigin').value = '';
+      delete selections.scenarioOrigin;
+    }
+    scenario.one = one ? { name: one.name, point: one.point, fromMap: !automatic } : null;
+    scenario.two = two ? { name: two.name, point: two.point, fromMap: !automatic } : null;
     scenario.effect = 'both';
-    recommendationReport = { one, two, regionalPopulation, minArea };
-    setScenarioTarget('one');
+    recommendationReport = automatic && one ? { one, two, regionalPopulation, minArea } : null;
+    recommendationContext = recommendationReport ? recommendationKey() : null;
+    setScenarioTarget(origin ? 'one' : 'origin');
     setMode('scenario');
-    recommendationContext = recommendationKey();
-    renderScenario(true);
     agentFitVisibleMap();
-    showRecommendationStatus(`AI 추천 · ${label} 후보 ${two ? 2 : 1}곳 · 검토 지역 사각지대 인구 `
-      + people(regionalPopulation) + ' · 대지 ' + minArea.toLocaleString('ko-KR') + '㎡ 이상 검토.');
+    const count = Number(Boolean(one)) + Number(Boolean(two));
+    showRecommendationStatus(reason ?? (automatic ? `AI 추천 · ${label} 후보 ${count}곳 · 검토 지역 사각지대 인구 `
+      + people(regionalPopulation) + ' · 대지 ' + numberOf(minArea) + '㎡ 이상 검토.'
+      : `AI 가상 시나리오 · ${label} · 동일 조건으로 지정 부지 ${count}곳 비교.`));
+    agentLastScenario = view;
     return true;
   } catch (err) {
     console.warn('[agent] 개선안 비교 탭 표시 실패', err);
@@ -570,33 +546,23 @@ function agentShowOnScenarioMap(args) {
   }
 }
 
-// ⑨ 지도에 다시 보여주기 — 마지막으로 추천한 후보를 개선안 비교 탭에 다시 띄운다.
-function toolShowCandidatesOnMap() {
+function toolShowCandidatesOnMap({ type } = {}) {
   if (!agentLastScenario) {
-    return { ok: false, message: '아직 추천한 후보가 없어요. 먼저 장소와 시설 종류로 신규 부지 추천을 해야 지도에 보여줄 수 있어요.' };
+    return { ok: false, message: '아직 계산한 후보가 없어요. 먼저 시설 후보를 비교해 주세요.' };
   }
-  const shown = agentShowOnScenarioMap(agentLastScenario);
-  const { origin, one, two, label } = agentLastScenario;
-  return shown
-    ? { ok: true, shown: true, facilityType: label, origin: origin.name, candidate1: one.name, candidate2: two?.name ?? null,
-        message: '개선안 비교 탭으로 전환해 후보 위치와 새로 혜택받는 격자를 지도에 표시했어요.' }
-    : { ok: false, message: '지도에 표시하는 중 문제가 생겼어요.' };
-}
-
-// ⑦ 가상 시나리오 비교 — 사용자가 직접 지정한 두 좌표에 같은 시설 유형을 지었을 때
-// 신규로 15분 안에 도달 가능해지는 인구를 비교한다. fitsParcel은 recommendation.js의
-// 내부(비공개) 함수라 외부에서 호출할 수 없으므로, 그 로직을 그대로 옮겨와 유지한다.
-const AGENT_OPEN_SPACE_TYPES = new Set(['공원', '놀이터', '공원·놀이터', '운동장', '자연보호공간']);
-function agentFitsParcel(parcel, uses, minArea, type) {
-  if (parcel.landUse !== '대' || parcel.greenbelt || parcel.areaM2 < minArea || !(parcel.roadBoundaryM >= 2)) return false;
-  if (AGENT_OPEN_SPACE_TYPES.has(type)) {
-    return !uses.length && parcel.zones.some(zone => /주거|녹지/.test(zone));
+  const { scenarioType, one, two, label, travel, reason } = agentLastScenario;
+  if (type && agentResolveScenarioType(type).scenarioType !== scenarioType) {
+    return { ok: false, message: '가장 최근 결과는 ' + label + '이에요. 요청한 시설 유형으로 다시 계산해 주세요.' };
   }
-  return !uses.some(use => /공동주택|단독주택|공장|위험물 저장|발전시설/.test(use))
-    && parcel.zones.some(zone => /주거|상업|준공업/.test(zone));
+  if (travel.key !== agentTravel().key) {
+    return { ok: false, message: '지도 이동 조건이 바뀌었어요. 현재 조건에서 후보를 다시 계산해 주세요.' };
+  }
+  if (!agentShowOnScenarioMap(agentLastScenario)) return { ok: false, message: '지도 표시를 완료하지 못했어요.' };
+  return { ok: true, shown: true, facilityType: label, candidate1: one?.name, candidate2: two?.name, reason };
 }
 
 // ---- 후보 근거 헬퍼: 수혜 격자 · 부지 조건 · 보행 통행량 · 두 후보 비교를 코드에서 계산해 모델에 넘긴다 ----
+const AGENT_OPEN_SPACE_TYPES = new Set(['공원', '놀이터', '공원·놀이터', '운동장', '자연보호공간']);
 const AGENT_OVERLAP_HIGH_RATIO = 0.5; // 작은 쪽 수혜 인구의 50% 이상이 겹치면 '거의 같은 주민'으로 표시
 const AGENT_GRID_LIST_LIMIT = 20;     // 모델에 넘길 수혜 격자 수 (인구 많은 순). 답변에는 3개만 쓰고, 나머지는 후속 질문용
 const AGENT_PARCEL_STATUS = { unmatched: '수록 필지 없음', ambiguous: '여러 필지에 걸침', unavailable: '필지 자료 없음' };
@@ -608,10 +574,6 @@ function agentWalkPeriod() {
   return { from: f(days[0]), to: f(days.at(-1)), dayCount: days.length };
 }
 
-function agentToMinutes(seconds) {
-  return Number.isFinite(seconds) ? Math.round(seconds / 60) : null;
-}
-
 function agentGridSummary(grids) {
   const sorted = [...grids].sort((a, b) => b.population - a.population);
   return {
@@ -620,8 +582,8 @@ function agentGridSummary(grids) {
     grids: sorted.slice(0, AGENT_GRID_LIST_LIMIT).map(g => ({
       gridId: g.gridId,
       population: g.population,
-      beforeMinutes: agentToMinutes(g.beforeSeconds), // null = 기존에는 15분 탐색 범위 안에서 도달 불가
-      afterMinutes: agentToMinutes(g.afterSeconds),
+      beforeTime: Number.isFinite(g.beforeSeconds) ? gridTime(g.beforeSeconds) : null,
+      afterTime: gridTime(g.afterSeconds),
     })),
     omittedGridCount: Math.max(0, grids.length - AGENT_GRID_LIST_LIMIT),
   };
@@ -701,70 +663,83 @@ function agentCompareEvidence(c1, c2, grids1, grids2) {
 
 function agentResolveScenarioType(type) {
   if (!type) return { scenarioType: 'hospital-care', matchedEntry: SCENARIO_FACILITY_TYPES.get('hospital-care') };
+  const exact = [...SCENARIO_FACILITY_TYPES].find(([key, entry]) => key === type || entry.label === type);
+  if (exact) return { scenarioType: exact[0], matchedEntry: exact[1] };
   for (const [key, entry] of SCENARIO_FACILITY_TYPES) {
-    if (entry.label.includes(type) || type.includes(entry.label) || key.includes(type)) {
+    if (entry.label.includes(type) || type.includes(entry.label) || entry.facilityTypes.includes(type)) {
       return { scenarioType: key, matchedEntry: entry };
     }
   }
   return { scenarioType: null, matchedEntry: null };
 }
 
-async function toolCompareScenario({ point1, point2, type, label1, label2 } = {}) {
-  const isPoint = p => Array.isArray(p) && p.length === 2 && p.every(n => typeof n === 'number');
-  if (!isPoint(point1) || !isPoint(point2)) {
+function agentCandidateImpact(model, baseline, point) {
+  const entrance = routing.snap(model.network, point, GATE_SNAP_M);
+  if (!entrance) return { benefit: null, grids: [] };
+  const { benefit, highlighted } = gridAccess.addFacility(baseline, entrance);
+  const grids = highlighted.map(({ cell, before, after }) => ({
+    gridId: cell.grid_id, population: cell.population, beforeSeconds: before, afterSeconds: after,
+  }));
+  return { benefit, grids };
+}
+
+async function toolCompareScenario({ point1, point2, type, label1, label2, usePreviousSites = false } = {}) {
+  const isPoint = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
+  const previous = agentLastScenario;
+  if (usePreviousSites && (!previous?.one || !previous.two)) {
+    return { ok: false, message: '앞서 비교한 두 후보가 없어요. 각 후보의 위치를 알려주세요.' };
+  }
+  const sameSites = previous?.one && previous.two
+    && (usePreviousSites || (isPoint(point1) && isPoint(point2)
+      && agentMeters(point1, previous.one.point) < 2 && agentMeters(point2, previous.two.point) < 2));
+  const one = sameSites ? { name: previous.one.name, point: previous.one.point } : { name: label1 || '지정 부지 1', point: point1 };
+  const two = sameSites ? { name: previous.two.name, point: previous.two.point } : { name: label2 || '지정 부지 2', point: point2 };
+  if (!isPoint(one.point) || !isPoint(two.point)) {
     return { ok: false, message: '두 후보 지점을 각각 [위도, 경도] 형태로 알려주세요.' };
   }
   const model = agentActiveModel();
-  if (!model.bounds.contains(point1) || !model.bounds.contains(point2)) {
+  const travel = agentTravel();
+  if (!model.bounds.contains(one.point) || !model.bounds.contains(two.point)) {
     return { ok: false, message: '후보 지점 중 하나 이상이 관악구 분석 범위 밖이에요.' };
   }
   const { scenarioType, matchedEntry } = agentResolveScenarioType(type);
-  if (!scenarioType) return { ok: false, message: `"${type}"에 해당하는 시설 유형을 찾지 못했어요.` };
+  if (!scenarioType) return { ok: false, message: '"' + type + '"에 해당하는 시설 유형을 찾지 못했어요.' };
 
   const existing = facilitiesOfType(model.access, scenarioType).filter(([, entrances]) => entrances.length);
   if (!existing.length) {
     return { ok: false, message: '이 시설 유형은 도로망에 연결된 기존 시설 자료가 없어 비교를 계산할 수 없어요.' };
   }
   const baseline = gridBaseline(model, scenarioType, existing.flatMap(([, entrances]) => entrances));
-  const minArea = window.FacilityRecommendation.minimumArea(scenarioType, existing[0][0].group);
-
+  const minArea = window.FacilityRecommendation.minimumArea(scenarioType, matchedEntry.group);
   const parcels = await loadParcels();
   if (parcels) recommendationParcels ??= new Map(parcels.map(parcel => [parcel.pnu, parcel]));
 
-  const gridLists = [];
-  function evaluate(point, label) {
-    const entrance = routing.snap(model.network, point, GATE_SNAP_M);
-    const site = parcels ? agentSiteEvidence(point, minArea, scenarioType) : null;
-    if (!entrance) {
-      gridLists.push([]);
-      return { label: label ?? null, point, site, beneficiaries: null, message: '이 지점을 도로망에 연결하지 못했어요.' };
-    }
-    const { benefit, highlighted } = gridAccess.addFacility(baseline, entrance);
-    const grids = highlighted.map(({ cell, before, after }) => ({
-      gridId: cell.grid_id, population: cell.population, beforeSeconds: before, afterSeconds: after,
-    }));
-    gridLists.push(grids);
+  function evaluate(candidate) {
+    const { point, name } = candidate;
+    const site = agentSiteEvidence(point, minArea, scenarioType);
+    const { benefit, grids } = agentCandidateImpact(model, baseline, point);
     return {
-      label: label ?? null,
-      point,
-      beneficiaries: {
-        description: '관악구 전체에서 기존에 15분 안에 접근하지 못하다가 새로 도달하게 되는 주민',
-        newlyReachedPopulation: benefit.newlyCovered,
-        ...agentGridSummary(grids),
-      },
-      site,
+      grids,
+      result: { name, point, site, beneficiaries: benefit ? {
+        districtWideNewlyReachedPopulation: benefit.newlyCovered, ...agentGridSummary(grids),
+      } : null },
     };
   }
 
-  const candidate1 = evaluate(point1, label1);
-  const candidate2 = evaluate(point2, label2);
+  const first = evaluate(one);
+  const second = evaluate(two);
+  const origin = sameSites ? previous.origin : null;
+  const mapShown = agentShowOnScenarioMap({ origin, scenarioType, one, two, label: matchedEntry.label, travel, kind: 'comparison' });
   return {
     ok: true,
     facilityType: matchedEntry.label,
-    siteRule: `지목 '대', 개발제한구역 아님, 면적 ${minArea}㎡ 이상, 도로 접면 2m 이상, 용도지역·기존 건축물 용도 조건`,
-    candidate1,
-    candidate2,
-    comparison: agentCompareEvidence(candidate1, candidate2, gridLists[0], gridLists[1]),
+    travel: travel.label,
+    mapShown,
+    found: true,
+    candidate1: first.result,
+    candidate2: second.result,
+    districtComparison: first.result.beneficiaries && second.result.beneficiaries
+      ? agentCompareEvidence(first.result, second.result, first.grids, second.grids) : null,
   };
 }
 
@@ -786,7 +761,9 @@ const AGENT_TOOL_SCHEMAS = [
     function: {
       name: 'show_candidates_on_map',
       description: '가장 최근에 추천한 신규 부지 후보를 지도의 개선안 비교 탭에 다시 표시한다. 사용자가 "지도에 보여줘", "개선안 비교에서 보여줘", "위치 보여줘"처럼 방금 추천한 후보를 화면에서 보고 싶어 할 때 사용한다.',
-      parameters: { type: 'object', properties: {} },
+      parameters: { type: 'object', properties: {
+        type: { type: 'string', description: '사용자가 요청한 결과의 시설 유형. 최근 결과가 다른 시설이면 표시하지 않는다.' },
+      } },
     },
   },
   {
@@ -822,6 +799,7 @@ const AGENT_TOOL_SCHEMAS = [
         properties: {
           minPopulation: { type: 'integer', description: '최소 인구 기준 (기본 300)' },
           maxScore: { type: 'integer', description: '최대 점수(%) 기준 (기본 50)' },
+          order: { type: 'string', enum: ['population', 'score'], description: '인구 많은 순 population(기본), 점수 낮은 순 score' },
           limit: { type: 'integer', description: '반환할 격자 개수 (기본 5, 최대 20)' },
         },
       },
@@ -836,7 +814,8 @@ const AGENT_TOOL_SCHEMAS = [
         type: 'object',
         properties: {
           query: { type: 'string', description: '진단할 장소명, 시설명 또는 주소 (gridId를 모를 때 사용)' },
-          gridId: { type: 'string', description: '도구 결과에서 받은 격자 ID (다사000000 형식). 도구 결과에 없는 번호는 쓰지 않는다' },
+          gridId: { type: 'string', description: '출발 격자 ID (다사000000 형식)' },
+          rank: { type: 'integer', description: '지도 번호를 물은 경우 최근 지도 목록의 실제 순번. 격자 ID를 추정하지 않는다.' },
         },
       },
     },
@@ -851,6 +830,7 @@ const AGENT_TOOL_SCHEMAS = [
         properties: {
           query: { type: 'string', description: '출발지 장소명, 시설명 또는 주소 (gridId를 모를 때 사용)' },
           gridId: { type: 'string', description: '이미 알고 있는 출발 격자 ID' },
+          rank: { type: 'integer', description: '지도 번호를 물은 경우 최근 지도 목록의 실제 순번' },
           type: { type: 'string', description: '찾을 시설 유형 (예: 병원, 의원, 약국, 도서관, 어린이집, 공원)' },
         },
         required: ['type'],
@@ -874,7 +854,7 @@ const AGENT_TOOL_SCHEMAS = [
         type: 'object',
         properties: {
           query: { type: 'string', description: '검토할 장소명(아파트 단지명·주소). gridId가 있으면 생략' },
-          gridId: { type: 'string', description: '검토할 거주 격자 번호(다사000000 형식, 도구 결과에서 받은 것만). 앞 단계 결과에서 격자를 받았다면 주소 대신 이것을 쓴다' },
+          gridId: { type: 'string', description: '사용자가 명시했거나 도구가 반환한 거주 격자 번호. 격자 번호와 시설 유형으로 바로 계산할 수 있다.' },
           type: { type: 'string', description: '검토할 시설 유형(필수). 직전 진단에서 부족했던 분야 이름을 그대로 쓴다. 예: 생활체육, 보건소, 경찰시설, 병원, 도서관, 어린이집, 공원' },
         },
         required: ['type'],
@@ -885,7 +865,7 @@ const AGENT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'compare_scenario',
-      description: '사용자가 직접 지정한 두 후보 지점(위도, 경도)에 같은 시설 유형을 지었을 때 각각 신규로 15분 안에 도달 가능해지는 인구와 수혜 격자, 필지 조건, 주변 보행 통행량을 계산하고 수혜 중복·부지 제약을 비교한다. "A 부지 대신 B 부지에 지으면?" 같은 질문에 사용한다.',
+      description: '지정한 두 부지에 시설을 추가할 때 신규 도달 인구·수혜 격자·부지·통행량을 비교해 지도에 표시한다. 방금 비교한 두 부지의 시설 유형만 바꾸는 질문은 usePreviousSites=true로 기존 좌표를 재사용한다. 새 부지를 찾는 도구가 아니다.',
       parameters: {
         type: 'object',
         properties: {
@@ -897,48 +877,48 @@ const AGENT_TOOL_SCHEMAS = [
             type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2,
             description: '후보 2의 [위도, 경도]',
           },
+          usePreviousSites: { type: 'boolean', description: '직전 두 부지를 그대로 사용하면 true. 이 경우 좌표를 전달하지 않는다.' },
           label1: { type: 'string', description: '후보 1의 이름 (선택)' },
           label2: { type: 'string', description: '후보 2의 이름 (선택)' },
           type: { type: 'string', description: '검토할 시설 유형 (기본값: 병원급 진료). 예: 병원, 도서관, 어린이집, 공원' },
         },
-        required: ['point1', 'point2'],
+        required: ['type'],
       },
     },
   },
 ];
 
 const AGENT_SYSTEM_PROMPT = [
-  '너는 관악구 15분 생활권 시뮬레이터의 분석 비서야. 반드시 도구를 호출해서 얻은 값만 근거로 한국어로 답해.',
-  '관악구 생활권과 관계없거나 뜻을 알 수 없는 입력(예: 숫자·기호만 나열, 인사)에는 도구를 부르지 말고, 숫자 없이 짧게 무엇을 도와줄 수 있는지 안내해. 예: "질문을 이해하지 못했어요. 관악구의 생활시설, 사각지대, 신규 부지 추천 등에 대해 물어봐 주세요."',
-  '지역·시설·인구·시간·점수에 관한 질문에는 반드시 먼저 도구를 호출해. 도구를 호출하지 않고 수치·지명·격자 번호를 말하는 것은 금지야.',
-  '모든 답변의 수치에는 근거가 있어야 해. 수치를 말할 때는 그것이 어떤 자료·기준에서 나온 값인지 함께 밝혀.',
-  '도구 결과에 없는 수치·지명·사실은 절대 지어내지 마. 자료가 없거나 확인되지 않으면 "자료 없음" 또는 "확인 불가"라고 분명히 말해.',
-  '',
-  '[쓰는 방식] 이 답변은 구청 담당자 같은 일반 관리자가 읽어.',
-  '- 내부 도구 이름(예: top_priority_grids), 필드명(gridId, scorePercent, excludedCandidate, excludedCheck, findings 등), 영어 코드 용어는 괄호 안에도 절대 쓰지 마.',
-  '- 위치는 location(주소·주변 장소)으로 먼저 말하고, 격자 번호는 필요할 때만 괄호에 작게 덧붙여. 예: "○○동 ○○로 ○○ 일대, ○○아파트 인근(격자 다사000000)". location이 없으면 격자 번호만 말해.',
-  '- 출처는 쉬운 말로 밝혀. 인구는 "SGIS 2024 100m 격자 인구", 시설 도달 시간은 "도로망 기준 도보 경로 계산(15분 기준)", 필지는 "지적도·도시계획·건축물대장", 보행량은 "CAMUS Lab 보행 추정 통행"이라고 써.',
-  '- 15분 생활권 점수는 "상업·의료·교육보육·문화여가·행정복지 5개 분야 대표 시설 중 15분 안에 갈 수 있는 비율의 평균"이라는 뜻이야. 점수를 말할 때 이 의미를 한 번은 풀어서 설명해.',
-  '- 굵은 글씨(**)와 짧은 목록은 써도 되지만, 표나 코드 블록은 쓰지 마.',
-  '',
-  '후보 부지를 추천하거나 비교할 때는 후보마다 아래 세 가지를 이 순서로 반드시 설명해:',
-  '1) 수혜: 기존에 15분 안에 접근하지 못하던 주민 중 몇 명이 새로 혜택을 받는지, 그리고 인구가 많은 격자 3개만 골라 위치·인구·이동시간 변화(기존 → 신규)를 써. 나머지는 "외 ○개 격자"로 한 줄로 줄여(○ = gridCount - 3). beforeMinutes가 null이면 "기존에는 15분 범위 밖"이라고 말해.',
-  '2) 부지: 필지 주소, 면적(최소 기준 대비), 용도지역, 도로 접면 길이, 지목, 개발제한구역 여부, 부지 기준 충족 여부와 미충족 항목.',
-  '3) 보행: 후보 반경 100m 이내 어느 도로에서, 어느 집계 기간(period)에 보행 통행이 몇 건 집계됐는지.',
-  '"해결하려면?", "어떻게 개선해?"처럼 직전 답변에 이어 묻는 경우에는 반드시 직전 진단에서 부족했던 시설 분야를 type으로 써서 후보를 추천해. 부족한 분야가 여러 개면 초과 시간이 가장 큰 분야 하나로 먼저 추천하고, 나머지 분야도 원하면 이어서 볼 수 있다고 안내해. 시설 유형을 알 수 없으면 추측하지 말고 어떤 시설을 검토할지 물어봐.',
-  '후보를 추천할 때는 비교 부분에서 부지 제약으로 제외된 필지 여부를 한 문장으로 꼭 밝혀. excludedCandidate가 없을 때만 "부지 제약 때문에 놓친 더 나은 필지는 없었다"고 쓰고, excludedCandidate가 있을 때는 이 문장을 절대 쓰지 말고 "수혜 인구는 더 크지만 부지 제약으로 제외된 필지가 있었다"로만 써. 두 문장을 함께 쓰지 마. 사용자가 제외된 필지를 물으면 이 내용과 검토한 필지 수로 답해.',
-  '격자 목록을 답할 때는 도구 결과 순서 그대로 1, 2, 3… 번호를 붙여. 지도에도 같은 번호로 표시돼. "지도에 표시했다"는 문장은 코드가 붙이니 직접 쓰지 마.',
-  '"1위", "가장"처럼 순위를 말할 때는 무엇을 기준으로 한 순위인지 함께 밝혀. 혜택을 못 받는 인구 밀집 지역은 "15분 생활권 점수가 50% 이하인 곳 중 인구가 가장 많은 곳"이고, 개선이 시급한 곳은 "15분 생활권 점수가 가장 낮은 곳"이야. 두 기준을 섞어 말하지 마.',
-  '결과에 targetCheck가 있으면, 추천 후보가 처음 찾은 목표 지역을 실제로 해결하는지를 답변 결론에 반드시 쉬운 말로 밝혀. status가 not_solved면 "추천 후보로는 목표 지역 자체는 해결되지 않고 주변 주민만 혜택을 받는다"는 점과 그 이유를 가장 중요한 결론으로 먼저 말해.',
-  '여러 단계를 이어서 처리할 때(격자 찾기 → 진단 → 부지 추천)는 앞 단계에서 받은 격자 번호를 그대로 다음 도구의 gridId로 넘겨. 주소 문자열로 다시 검색하지 마.',
-  '너는 지도를 직접 조작할 수 있어. 사용자가 방금 추천한 후보를 지도·개선안 비교에서 보여달라고 하면 반드시 show_candidates_on_map 도구를 호출해. "지도를 조작할 수 없다"고 말하지 마.',
-  '후보를 추천하면 지도의 개선안 비교 탭에 후보 두 곳과 새로 혜택받는 격자가 자동으로 표시돼. 답변 마지막에 "지도의 개선안 비교 탭에서 후보 위치와 혜택 범위를 확인할 수 있어요."를 한 줄 덧붙여.',
-  '결과에 excludedCandidate가 있으면 "수혜 인구는 더 크지만 부지 제약으로 제외된 곳"으로 따로 소개해. 수혜 인구(후보1보다 몇 명 많은지 포함), 주요 격자, 부지의 미충족 항목(siteIssues)을 밝히고, 그래서 후보1·2를 추천한다는 비교 근거로 써. 이 필지를 추천 후보처럼 말하지 마.',
-  '결과에 startNote가 있으면, 어느 지점을 기준으로 검토했는지 답변 맨 앞에 한 문장으로 먼저 밝혀.',
-  '그다음 comparison을 근거로 두 후보를 비교해. findings에 있는 내용(수혜 인구가 큰 후보의 부지 제약, 두 후보의 수혜 주민 중복)은 수치와 함께 빠짐없이 밝혀.',
-  '마지막에 어느 후보가 왜 더 나은지 근거를 들어 정리하되, 판단이 갈리는 지점이 있으면 그 이유도 함께 말해.',
-  '격자를 줄여서 보여준 경우에는 답변 맨 끝에 "다른 수혜 격자도 궁금하시면 물어봐 주세요."를 한 줄 덧붙여. 사용자가 더 보여달라고 하면 이전 결과의 grids에서 이어서 알려줘.',
+  '너는 관악구 15분 생활권 시뮬레이터의 분석 비서야. 한국어로 간결하게 답하고, 위치·인구·시설·경로·추천 수치는 도구로 확인해.',
+  '관악구 분석과 관계없거나 뜻을 알 수 없는 입력은 무리하게 분석하지 말고 짧게 도움 범위를 안내해.',
+  '시간과 경로는 현재 지도의 이동수단·속도·계단 설정으로 계산해. 바뀐 화면의 조건은 시스템이 주는 현재 지도 정보를 사용하고 도보로 단정하지 마.',
+  '처음 나온 정확한 장소명은 query로, 명시된 격자 번호는 gridId로 넘겨. "지도 1번" 같은 후속 질문은 rank에 번호만 넘긴다. "대표 격자"는 단지 검색의 대표 격자를 뜻한다.',
+  '여러 시설의 이동시간을 물으면 시설 유형마다 time_to_nearest를 호출해. 분과 초를 재계산하지 말고 도구가 준 시간을 유지해.',
+  '생활권 점수는 분석 가능한 분야들의 대표 서비스 중 15분 안에 닿는 비율의 평균이야. 분야별 완전 도달 비율은 해당 분야의 대표 서비스 전부에 도달하는 인구의 비율이야.',
+  '인구 조건을 넣은 격자 조회는 equity_grids를 쓰고, 점수가 낮은 순서면 order=score를 지정해. 순번을 다시 매기지 마.',
+  '시설 유형을 새로 추천하려면 compare_candidates를 호출해. 이 도구는 명시된 격자 번호와 시설 유형만으로 바로 계산할 수 있어. 특정 격자를 대상으로 한 경우 gridId를 사용해. 유형이 명확하지 않으면 질문해.',
+  '같은 두 부지에 다른 시설을 지정하는 경우 compare_scenario에 usePreviousSites=true와 새 시설 유형을 전달해. 좌표를 새로 만들거나 이전 결과를 그리기만 하는 도구로 대체하지 마.',
+  '이미 계산한 같은 유형의 후보를 다시 지도에 표시하라고 하면 show_candidates_on_map으로 요청한 시설 유형을 전달한다. 도구의 성공 여부 없이 지도 표시를 주장하지 마.',
+  '후보의 수혜 범위(검토 지역 / 관악구 전체), 필지 조건, 100m 내 비교한 도로 구간과 관측 기간을 구분해. 용도지역으로 건립 가능 여부, 유리함, 소유 여부를 추정하지 마.',
+  '부지 기준을 통과해 계산한 수와 실제 추천 결과를 구분해. 탈락 필지를 언급할 때는 검토한 표본의 범위만 말해. 후보를 실제 건립 가능하다고 단정하지 마.',
+  '도구가 돌려준 순위·시간·시나리오 결과는 화면에서 코드가 원본 그대로 작성한다. 결과를 정리할 때 임의로 수정하거나 순서를 바꾸지 마.',
+  '도구가 없는 질문이나 후속 설명에서도 이전 도구 결과와 모순되는 사실을 만들지 마. 자료가 없으면 확인 불가로 표현해.',
+  '화면에 내부 도구나 필드 이름은 쓰지 마. 인구는 SGIS 2024년 100m 격자, 필지는 지적도·도시계획·건축물대장, 통행은 CAMUS Lab 보행 추정 통행이라고 표시해.',
 ].join('\n');
+
+function agentPrompt() {
+  const place = state.coverageLocation;
+  const representative = place?.cells[0];
+  const latest = agentLastScenario;
+  const lastScenario = latest?.one && latest.two
+    ? '최근 계산한 두 부지 · ' + latest.label + ' · ' + latest.one.name + ' / ' + latest.two.name : '';
+  return [AGENT_SYSTEM_PROMPT, '현재 지도 이동 조건 · ' + agentTravel().label,
+    '현재 상세 격자 · ' + (state.coverageGrid ?? '선택 없음'),
+    representative ? '현재 ' + place.place.name + '의 대표 격자 · ' + representative.grid_id : '',
+    agentLastRankedGrids.length ? '최근 지도 순번 · ' + agentLastRankedGrids.map(item => item.rank + '번 ' + item.gridId).join(', ') : '',
+    lastScenario,
+  ].filter(Boolean).join('\n');
+}
 
 // Gemini 네이티브 API는 OpenAI 방식의 {type:'function', function:{...}} 래퍼가 아니라
 // functionDeclarations 배열 안에 {name, description, parameters}를 바로 넣는다.
@@ -965,7 +945,7 @@ async function agentCallModel(config, model, contents, signal, { noTools = false
     signal,
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: AGENT_SYSTEM_PROMPT }] },
+      systemInstruction: { parts: [{ text: agentPrompt() }] },
       contents: agentContentsFor(model, contents),
       tools: [{ functionDeclarations: AGENT_FUNCTION_DECLARATIONS }],
       ...(noTools ? { toolConfig: { functionCallingConfig: { mode: 'NONE' } } }
@@ -1107,6 +1087,207 @@ async function agentCallModelWithRetry(config, contents, signal, onStatus, model
 }
 
 // 질문 하나를 models[0]부터 처리한다. 한 질문 안에서는 모델을 고정한다(도구 호출 중간에 바뀌면 생각 서명이 맞지 않음).
+function agentGridLabel(result) {
+  return result.location ? result.location + ' (격자 ' + result.gridId + ')' : '격자 ' + result.gridId;
+}
+
+function agentRankReply(result, shown) {
+  const sort = result.order === 'score' ? '접근성 점수가 낮은 순, 동점이면 인구가 많은 순'
+    : '인구가 많은 순, 동점이면 접근성 점수가 낮은 순';
+  const filters = [
+    result.minPopulation > 1 ? '인구 ' + people(result.minPopulation) + ' 이상' : '',
+    result.maxScore < 100 ? '접근성 점수 ' + result.maxScore + '% 이하' : '',
+  ].filter(Boolean);
+  const lines = ['**거주 격자 ' + result.rows.length + '곳** · ' + result.travel, '정렬 기준 · ' + sort];
+  if (filters.length) lines.push('조회 조건 · ' + filters.join(' · '));
+  if (!result.rows.length) return [...lines, '조건을 만족하는 분석 격자가 없어요.'].join('\n');
+  for (const row of result.rows) {
+    lines.push(row.rank + '. ' + agentGridLabel(row) + ' · ' + people(row.population) + ' · ' + row.scorePercent + '%');
+  }
+  lines.push('', '점수는 각 분야 대표 시설 중 15분 안에 닿는 비율의 평균이에요. 인구는 SGIS 2024년 100m 격자 기준이에요.');
+  if (shown) lines.push('지도 번호는 이 목록과 같은 순서예요. 번호를 눌러 격자 진단을 열 수 있어요.');
+  return lines.join('\n');
+}
+
+function agentNearestReply(result) {
+  const head = '**' + result.label + '** · ' + agentGridLabel(result) + '\n' + result.travel;
+  if (result.message) return head + '\n' + result.message;
+  return head + '\n' + result.facilityName + '까지 **' + result.time + '** · ' + numberOf(result.distanceMeters)
+    + 'm · ' + (result.within15min ? '15분 이내' : '15분 초과');
+}
+
+function agentDiagnosisReply(result) {
+  const lines = ['**' + agentGridLabel(result) + '** · ' + people(result.population), result.travel];
+  if (result.message) return [...lines, result.message].join('\n');
+  if (!result.gaps.length && !result.unresolved) lines.push('대표 서비스 모두에 15분 안에 도달할 수 있어요.');
+  if (result.unresolved) lines.push('일부 시설 유형은 도로망에 연결된 수록 출입구가 없어 도달 여부를 확인하기 어려워요.');
+  for (const gap of result.gaps) {
+    lines.push('', '**' + gap.label + '**');
+    if (!gap.overBy) {
+      lines.push('현재 이동 조건으로 수록 시설까지 이어지는 경로를 확인하지 못했어요.');
+      continue;
+    }
+    lines.push(gap.facilityName + '까지 ' + gap.time + ' · 15분 기준 ' + gap.overBy + ' 초과');
+    if (gap.flatTime) lines.push('같은 길을 평지로 계산하면 ' + gap.flatTime + '이에요. ' + WALK_ELEVATION_NOTE);
+    if (gap.directDistance) lines.push('직선거리는 ' + gap.directDistance + ', 도로망 경로는 ' + gap.distance + '예요.');
+    if (!gap.flatTime && !gap.directDistance) lines.push('가장 빨리 닿는 수록 시설까지 ' + gap.distance + '를 이동해야 해요.');
+  }
+  return lines.join('\n');
+}
+
+function agentSiteReply({ parcel, walk } = {}) {
+  const lines = [];
+  if (parcel?.found) {
+    lines.push('부지 · ' + parcel.address + ' · 지목 ' + (parcel.landUse || '미확인')
+      + ' · ' + numberOf(parcel.areaM2) + '㎡ (프로젝트 최소 ' + numberOf(parcel.minimumAreaM2) + '㎡)'
+      + ' · 용도지역 ' + (parcel.zones.join(', ') || '미확인')
+      + ' · 도로 접면 ' + (Number.isFinite(parcel.roadBoundaryM) ? numberOf(parcel.roadBoundaryM) + 'm' : '미확인')
+      + ' · 개발제한구역 ' + (parcel.greenbelt ? '중첩 있음' : '중첩 없음'));
+    lines.push('건축물대장 주용도 · ' + (parcel.buildingUses.join(', ') || '미확인'));
+    lines.push(parcel.fitsSiteCriteria ? '수록 자료 기준 프로젝트 부지 조건 충족.'
+      : '프로젝트 부지 조건에서 확인된 제약 · ' + parcel.siteIssues.join(' · '));
+  } else lines.push('부지 · ' + (parcel?.status || '수록 필지 자료 미확인'));
+  const road = walk?.nearbyRoads?.[0];
+  if (road) {
+    const period = walk.period ? ' · ' + walk.period.from + '~' + walk.period.to : '';
+    lines.push('보행 통행 · 후보 100m 내 최다 집계 구간 ' + road.road + ' · ' + numberOf(road.trips)
+      + '건(도보 추정)' + period);
+  } else lines.push('보행 통행 · ' + (walk?.note || '자료 없음'));
+  return lines;
+}
+
+function agentCandidateReply(candidate, title, includeGrids = true) {
+  const lines = ['**' + title + ' · ' + candidate.name + '**'];
+  const benefit = candidate.beneficiaries;
+  if (benefit) {
+    const local = benefit.newlyReachedPopulation;
+    lines.push('신규 15분 도달 · ' + (local == null ? '' : '검토 지역 **' + people(local) + '** · ')
+      + '관악구 전체 **' + people(benefit.districtWideNewlyReachedPopulation) + '**');
+    if (includeGrids) {
+      const visible = benefit.grids.slice(0, 3);
+      for (const grid of visible) {
+        lines.push('• ' + agentGridLabel(grid) + ' · ' + people(grid.population) + ' · '
+          + (grid.beforeTime ?? '기존 경로 미확인') + ' → ' + grid.afterTime);
+      }
+      if (benefit.gridCount > visible.length) lines.push('외 ' + numberOf(benefit.gridCount - visible.length) + '개 격자');
+    }
+  } else lines.push('신규 15분 도달 · 가상 출입구의 도로망 연결 미확인');
+  return [...lines, ...agentSiteReply(candidate.site)].join('\n');
+}
+
+function agentOverlapReply(comparison, area) {
+  return area + ' 신규 수혜 비교 · 공통 ' + people(comparison.sharedPopulation)
+    + ' · 후보 1에서만 ' + people(comparison.candidate1OnlyPopulation)
+    + ' · 후보 2에서만 ' + people(comparison.candidate2OnlyPopulation);
+}
+
+function agentScenarioReply(result, automatic) {
+  const label = result.facilityType ?? result.label;
+  const lines = ['**' + (result.place ? result.place + ' · ' : '') + label + '**', result.travel];
+  if (result.startNote) lines.push(result.startNote);
+  if (!result.found) lines.push(result.message);
+  if (result.targetCheck) lines.push(result.targetCheck.summary);
+  if (result.candidate1) lines.push('', agentCandidateReply(result.candidate1, '후보 1'));
+  if (result.candidate2) lines.push('', agentCandidateReply(result.candidate2, '후보 2'));
+  if (result.comparison) lines.push('', agentOverlapReply(result.comparison, '검토 지역'));
+  if (result.districtComparison) lines.push(agentOverlapReply(result.districtComparison, '관악구 전체'));
+  if (result.excludedCandidate) {
+    lines.push('', agentCandidateReply(result.excludedCandidate, '부지 기준으로 제외한 비교 대상', false));
+  } else if (automatic && result.found && result.constrainedChecked > 0) {
+    lines.push('별도로 계산한 예비 탈락 필지 ' + numberOf(result.constrainedChecked)
+      + '곳 중 후보 1보다 검토 지역 신규 수혜가 큰 곳은 확인되지 않았어요.');
+  }
+  if (automatic && result.candidate1) {
+    const a = result.candidate1.beneficiaries;
+    const b = result.candidate2?.beneficiaries;
+    let basis = '검토 지역의 신규 수혜 인구를 기준으로 조건을 충족한 후보예요.';
+    if (b && a.newlyReachedPopulation !== b.newlyReachedPopulation) {
+      basis = '검토 지역에서 새로 15분 안에 닿는 주민이 후보 2보다 ' + people(a.newlyReachedPopulation - b.newlyReachedPopulation) + ' 많아요.';
+    } else if (b && a.districtWideNewlyReachedPopulation !== b.districtWideNewlyReachedPopulation) {
+      basis = '검토 지역의 신규 수혜가 같아 관악구 전체 신규 수혜를 다음 기준으로 비교했어요.';
+    } else if (b) {
+      const aWalk = result.candidate1.site.walk?.nearbyRoads?.[0]?.trips ?? -1;
+      const bWalk = result.candidate2.site.walk?.nearbyRoads?.[0]?.trips ?? -1;
+      basis = aWalk > bWalk ? '두 범위의 신규 수혜 인구가 같아 주변 도로의 추정 통행량을 다음 기준으로 봤어요.'
+        : '두 후보의 신규 수혜 인구가 같아요. 관측 통행량이 같으면 필지 식별번호 순으로 후보 1을 정해요.';
+    }
+    lines.push('', '**우선 검토 · ' + result.candidate1.name + '** · ' + basis);
+  } else if (!automatic && result.districtComparison?.largerBeneficiary) {
+    lines.push('', '관악구 전체 신규 수혜 인구는 후보 ' + result.districtComparison.largerBeneficiary + '이 더 많아요.');
+  }
+  if (result.candidate1) {
+    lines.push('인구는 SGIS 2024년 100m 격자, 부지는 지적도·도시계획·건축물대장, 통행은 CAMUS Lab 자료 기준이에요. 부지 확보와 실제 건립 가능 여부는 추가 확인이 필요해요.');
+  }
+  if (result.mapShown) {
+    lines.push(result.found ? '개선안 비교 지도에 ' + label + ' 후보와 신규 도달 격자를 표시했어요.'
+      : '개선안 비교 지도에 ' + label + '의 후보 없음 결과를 반영했어요.');
+  } else if (result.found) lines.push('이번 계산 결과의 지도 반영을 확인하지 못했어요.');
+  return lines.join('\n');
+}
+
+function agentReplyFromResults(results) {
+  const rankTools = new Set(['top_priority_grids', 'equity_grids']);
+  const visual = [...results].reverse().find(({ name, result }) => result?.ok !== false && (rankTools.has(name) || result?.mapShown
+    || ['search_place', 'time_to_nearest', 'diagnose_grid', 'show_candidates_on_map'].includes(name)));
+  if (visual && rankTools.has(visual.name) && visual.result.rows) {
+    agentLastRankedGrids = visual.result.rows;
+    try { visual.shown = agentHighlightGrids(visual.result.rows) > 0; }
+    catch (error) { console.warn('[agent] 격자 표시 실패', error); }
+  }
+  const answers = [];
+  const seen = new Set();
+  for (const { name, result, shown } of results) {
+    let answer;
+    if (!result) continue;
+    if (result.ok === false) answer = result.message;
+    else if (rankTools.has(name)) answer = agentRankReply(result, shown);
+    else if (name === 'time_to_nearest') answer = agentNearestReply(result);
+    else if (name === 'diagnose_grid') answer = agentDiagnosisReply(result);
+    else if (name === 'compare_candidates' || name === 'compare_scenario') answer = agentScenarioReply(result, name === 'compare_candidates');
+    else if (name === 'show_candidates_on_map') {
+      const label = result.facilityType;
+      answer = result.reason ? label + ' · ' + result.reason
+        : '개선안 비교 지도에 ' + label + ' 후보와 신규 도달 격자를 다시 표시했어요.';
+    }
+    if (answer && !seen.has(answer)) {
+      seen.add(answer);
+      answers.push(answer);
+    }
+  }
+  return answers.length ? answers.join('\n\n') : null;
+}
+
+function agentRepresentativeQuery(text) {
+  const subject = /대표\s*(?:거주\s*)?격자/.exec(text);
+  if (!subject || /[가-힣]{2}\d{6}(?!\d)|지도.{0,8}\d+\s*번/.test(text)) return null;
+  const before = normalize(text.slice(0, subject.index));
+  let best = null;
+  for (const entry of searchPlaces) {
+    const osm = entry.osm ?? entry.facility?.id?.match(/^osm-(way|relation)-(\d+)$/)?.slice(1).join('/');
+    if (!window.GWANAK_PLACE_GRIDS?.[osm]?.length) continue;
+    for (const key of [entry.nameKey, ...entry.aliasKeys]) {
+      if (key.length < 3) continue;
+      const at = before.lastIndexOf(key);
+      if (at < 0) continue;
+      const end = at + key.length;
+      if (!best || end > best.end || (end === best.end && key.length > best.length)) {
+        best = { name: entry.name, end, length: key.length };
+      }
+    }
+  }
+  return best?.name ?? null;
+}
+
+function agentExplicitGridRecommendation(text) {
+  const gridIds = [...new Set([...text.matchAll(/([가-힣]{2}\d{6})(?!\d)/g)].map(match => match[1]))];
+  if (gridIds.length !== 1 || /추천하지\s*말/.test(text) || !/추천|후보.+찾아/.test(text) || !/후보|부지|입지/.test(text)) return null;
+  const labels = [...SCENARIO_FACILITY_TYPES.values()].map(({ label }) => label).filter(label => text.includes(label));
+  const types = labels.filter(label => !labels.some(other => other !== label && other.includes(label)));
+  if (!types.length && /병원/.test(text)) types.push(HOSPITAL_CARE_LABEL);
+  if (types.length !== 1) return null;
+  return { gridId: gridIds[0], type: types[0] };
+}
+
 async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLabel = '질문 이해 중') {
   let content;
   let guard = 0;
@@ -1114,8 +1295,10 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
   let turnModel = null;
   const MAX_STEPS = 6;
   let forceTools = false;
-  const calledTools = new Set(); // 이번 질문에서 실제로 부른 도구
-  let highlighted = 0; // 지도에 표시한 격자 수
+  const results = [];
+  const userMessage = agentHistory.at(-1)?.parts?.map(part => part.text ?? '').join(' ') ?? '';
+  const explicitRecommendation = agentExplicitGridRecommendation(userMessage);
+  const representativeQuery = agentRepresentativeQuery(userMessage);
   // 이전 질문들에서 받은 도구 결과가 대화 기록에 있으면, 그걸 근거로 한 후속 답변(예: "나머지 격자도 보여줘")은 허용
   const hadToolResults = agentHistory.slice(0, -1).some(c => (c.parts || []).some(part => part.functionResponse));
   while (guard++ < MAX_STEPS) {
@@ -1131,9 +1314,7 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
       // 지어낸 답일 수 있으므로 버리고 '도구 사용 강제' 모드로 한 번 더 요청한다.
       let draft = (content.parts || []).filter(part => typeof part.text === 'string' && !part.thought).map(part => part.text).join('');
       // 사용자가 직접 쓴 숫자를 되풀이한 것은 '지어낸 수치'로 보지 않는다
-      const lastUser = [...agentHistory].reverse().find(c => c.role === 'user' && (c.parts || []).some(part => typeof part.text === 'string'));
-      const userText = lastUser?.parts.map(part => part.text || '').join(' ') ?? '';
-      for (const num of userText.match(/\d+/g) ?? []) draft = draft.split(num).join('');
+      for (const num of userMessage.match(/\d+/g) ?? []) draft = draft.split(num).join('');
       if (!usedTool && !hadToolResults && /\d/.test(draft) && !forceTools && !last) {
         console.info('[agent] 도구 없이 숫자가 든 답 → 버리고 도구 사용 강제로 다시 요청');
         forceTools = true;
@@ -1151,60 +1332,42 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
     for (const part of functionCalls) {
       const { name, args } = part.functionCall;
       const fn = window.GwanakAgent.tools[name];
-      calledTools.add(name);
       onStatus?.(AGENT_TOOL_STATUS[name] ?? '데이터 분석 중');
       let result;
+      let inputs = args || {};
+      if (name === 'compare_candidates' && explicitRecommendation) inputs = explicitRecommendation;
+      if (representativeQuery && (name === 'time_to_nearest' || name === 'diagnose_grid')) {
+        inputs = { ...inputs, query: representativeQuery, gridId: undefined, rank: undefined };
+      }
       try {
         result = fn
-          ? await agentTimed('도구 ' + name, AGENT_TOOL_TIMEOUT_MS, signal, s => fn(args || {}, { signal: s, onStatus }))
+          ? await agentTimed('도구 ' + name, AGENT_TOOL_TIMEOUT_MS, signal, s => fn(inputs, { signal: s, onStatus }))
           : { ok: false, message: '알 수 없는 도구예요: ' + name };
       } catch (err) {
         if (signal?.aborted) throw err; // 사용자가 중지한 경우는 그대로 중단
         result = { ok: false, message: err.name === 'TimeoutError' ? err.message : '도구 호출 중 오류: ' + err.message };
       }
       agentAttachLocations(result);
-      if ((name === 'top_priority_grids' || name === 'equity_grids') && Array.isArray(result)) {
-        try { highlighted = agentHighlightGrids(result); } catch (err) { console.warn('[agent] 격자 표시 실패', err); }
-      }
+      results.push({ name, result });
       responseParts.push({ functionResponse: { name, response: { name, content: result } } });
     }
     agentHistory.push({ role: 'user', parts: responseParts });
     usedTool = true;
   }
-  let text = (content?.parts || [])
-    .filter(part => typeof part.text === 'string' && !part.thought)
-    .map(part => part.text).join('').trim() || '응답을 생성하지 못했어요.';
-  // 격자를 이미 지도에 표시한 경우에는 후보 다시 보여주기 안전장치를 돌리지 않는다
-  if (!highlighted) text = agentEnsureMapShown(text, calledTools);
-  if (highlighted) {
-    const marks = Array.from({ length: Math.min(highlighted, 20) }, (_, i) => String.fromCharCode(0x2460 + i)).join('');
-    text += `\n\n지도에 ${marks}으로 표시했어요. 칸에 마우스를 올리면 인구와 점수가 보여요.`;
+  if (explicitRecommendation && !results.some(({ name }) => name === 'compare_candidates')) {
+    // A fully specified recommendation can run even when the model answers without calling a tool.
+    const name = 'compare_candidates';
+    onStatus?.(AGENT_TOOL_STATUS[name]);
+    const result = await agentTimed('도구 ' + name, AGENT_TOOL_TIMEOUT_MS, signal,
+      s => toolCompareCandidates(explicitRecommendation, { signal: s, onStatus }));
+    results.push({ name, result: agentAttachLocations(result) });
   }
+  const draft = (content?.parts || [])
+    .filter(part => typeof part.text === 'string' && !part.thought)
+    .map(part => part.text).join('').trim();
+  const text = agentReplyFromResults(results) ?? (draft || '응답을 생성하지 못했어요.');
   agentHistory.push({ role: 'model', parts: [{ text }] });
   return text;
-}
-
-// 안전장치: 사용자가 지도에서 보여달라고 했는데 AI가 도구를 안 불렀거나 "지도를 조작할 수 없다"고 답하면,
-// 코드가 직접 마지막 추천 후보를 개선안 비교 탭에 띄우고 잘못된 문장은 지운다.
-const AGENT_DENIAL_PATTERN = /(조작|띄우|띄워|표시|보여|제어)[^.!?\n]{0,20}(수\s*없|못\s*하|못합|기능이\s*없|기능은\s*없|기능이\s*제게\s*없|기능은\s*제게\s*없)/;
-function agentEnsureMapShown(text, calledTools) {
-  if (!agentLastScenario) return text;
-  if (calledTools.has('show_candidates_on_map') || calledTools.has('compare_candidates')) return text;
-  const lastUser = [...agentHistory].reverse().find(c => c.role === 'user' && (c.parts || []).some(part => typeof part.text === 'string'));
-  const userText = lastUser?.parts.map(part => part.text || '').join(' ') ?? '';
-  const wantsShow = /보여|띄워|띄어|표시/.test(userText) && /지도|개선안|위치|후보/.test(userText);
-  const denies = AGENT_DENIAL_PATTERN.test(text);
-  if (!wantsShow && !denies) return text;
-  const result = toolShowCandidatesOnMap();
-  if (!result.ok) return text;
-  console.info('[agent] 안전장치: AI가 지도 표시를 빠뜨려 코드가 직접 개선안 비교 탭에 표시함');
-  // 능력을 부정하거나 사과하는 문장은 지운다
-  const kept = text.split(/(?<=[.!?])\s+|\n+/)
-    .filter(sentence => sentence.trim() && !AGENT_DENIAL_PATTERN.test(sentence) && !/죄송/.test(sentence)
-      && !/탭을\s*직접\s*누르/.test(sentence));
-  const body = kept.join(' ').trim();
-  const note = `개선안 비교 탭에 방금 추천한 ${result.facilityType} 후보 위치와 새로 혜택받는 격자를 표시했어요.`;
-  return body && !/개선안 비교 탭에서 후보 위치와 혜택 범위를 확인할 수 있어요/.test(body) ? body + '\n\n' + note : note;
 }
 
 async function agentAsk(userMessage, { signal, onStatus } = {}) {
@@ -1215,7 +1378,6 @@ async function agentAsk(userMessage, { signal, onStatus } = {}) {
   const historyStart = agentHistory.length;
   const askStarted = performance.now();
   agentHistory.push({ role: 'user', parts: [{ text: userMessage }] });
-  agentClearGridHighlight();
   const order = agentModelOrder(config);
   const canSwitch = model => order.indexOf(model) < order.length - 1;
   let start = 0;

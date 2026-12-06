@@ -54,7 +54,7 @@
     const reviewPopulation = reviewRows.reduce((sum, { cell }) => sum + cell.population, 0);
     const regionalPopulation = localGaps.reduce((sum, { cell }) => sum + cell.population, 0);
     const minArea = minimumArea(type, group);
-    if (!localIds.size) return { recommendations: [], regionalPopulation, reviewPopulation, minArea, checked: 0 };
+    if (!localIds.size) return { recommendations: [], regionalPopulation, reviewPopulation, minArea, checked: 0, withLocalBenefit: 0 };
 
     const latitudes = localGaps.map(({ cell }) => cell.point[0]);
     const longitudes = localGaps.map(({ cell }) => cell.point[1]);
@@ -132,7 +132,7 @@
       constrained: bestConstrained ? strip(bestConstrained) : null,
       constrainedChecked,
       recommendations: recommendations.map(strip),
-      regionalPopulation, reviewPopulation, minArea, checked, preferredSeparationM: PREFERRED_SEPARATION_M,
+      regionalPopulation, reviewPopulation, minArea, checked, withLocalBenefit: ranking.length, preferredSeparationM: PREFERRED_SEPARATION_M,
     };
   }
 

@@ -1571,12 +1571,12 @@ function renderScenario(fit = false) {
   const list = byId('scenarioResults');
   list.replaceChildren();
   byId('scenarioClear').hidden = !scenario.one && !scenario.two;
-  if (!scenario.origin) {
+  if (!scenario.origin && !scenario.one && !scenario.two) {
     byId('currentStart').textContent = '출발지 선택';
     list.append(textNode('li', '출발지를 먼저 검색하거나 지도를 클릭해 주세요.', 'scenario-empty'));
     return;
   }
-  byId('currentStart').textContent = scenario.origin.name;
+  byId('currentStart').textContent = scenario.origin?.name ?? '지정 부지 비교';
   const model = activeRouting();
   const { profile, network, access, bounds, speed, walkingSpeed } = model;
   const existing = facilitiesOfType(access, scenario.type);
@@ -1590,6 +1590,12 @@ function renderScenario(fit = false) {
   if (scenario.effect !== 'both' && !effects.has(scenario.effect)) scenario.effect = 'both';
   renderScenarioEffects();
   renderCandidateComparison(benefits);
+  if (!scenario.origin) {
+    list.append(textNode('li', '후보별 인구 효과를 표시했어요. 특정 지점에서 걸리는 시간도 보려면 출발지를 선택해 주세요.', 'scenario-empty'));
+    for (const slot of candidates.keys()) endMarker(scenario[slot], 'scenario-' + slot, scenarioStyles[slot].label);
+    if (fit) renderScenarioEffects(true);
+    return;
+  }
   const origin = endMarker(scenario.origin);
   const start = scenarioStart(model, scenario.origin);
   if (!start) {
@@ -1677,7 +1683,7 @@ function setMode(mode) {
   map.getContainer().setAttribute('aria-label', mode === 'coverage'
     ? '15분 접근성을 확인할 격자를 선택하는 지도'
     : '출발 지점을 선택할 수 있는 지도');
-  if (isScenario && !scenario.origin && state.reach) {
+  if (isScenario && !scenario.origin && !scenario.one && !scenario.two && state.reach) {
     selectPlace('scenarioOrigin', state.reach, false);
     return;
   }
