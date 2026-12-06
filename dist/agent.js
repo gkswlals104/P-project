@@ -450,6 +450,28 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
 
 // AI가 추천한 후보 두 곳을 '개선안 비교' 탭에 그대로 띄운다 (화면의 자동 추천과 같은 방식).
 // 지도 표시에 실패해도 답변은 계속 진행한다.
+// 채팅창이 지도를 가리면, 가려지지 않은 왼쪽 공간 안에 후보와 수혜 격자가 다 보이도록 지도를 다시 맞춘다.
+function agentFitVisibleMap() {
+  try {
+    const panel = document.getElementById('agentPanel');
+    const points = ['origin', 'one', 'two'].map(slot => scenario[slot]?.point).filter(Boolean);
+    if (!points.length) return;
+    const bounds = L.latLngBounds(points);
+    for (const { cell } of analysisByGrid.values()) bounds.extend(cell.bounds);
+    const mapRect = map.getContainer().getBoundingClientRect();
+    let right = 20;
+    if (panel && !panel.hidden) {
+      const panelRect = panel.getBoundingClientRect();
+      const overlap = mapRect.right - panelRect.left;
+      // 채팅창이 지도의 60% 이상을 덮는 좁은 화면에서는 여백을 주지 않는다
+      if (overlap > 0 && overlap < mapRect.width * 0.6) right = overlap + 20;
+    }
+    map.fitBounds(bounds, { paddingTopLeft: [30, 70], paddingBottomRight: [right, 30], maxZoom: 16, animate: false });
+  } catch (err) {
+    console.warn('[agent] 지도 맞춤 실패', err);
+  }
+}
+
 let agentLastScenario = null;
 function agentShowOnScenarioMap(args) {
   agentLastScenario = args;
@@ -467,6 +489,7 @@ function agentShowOnScenarioMap(args) {
     setMode('scenario');
     recommendationContext = recommendationKey();
     renderScenario(true);
+    agentFitVisibleMap();
     showRecommendationStatus(`AI 추천 · ${label} 후보 ${two ? 2 : 1}곳 · 검토 지역 사각지대 인구 `
       + people(regionalPopulation) + ' · 대지 ' + minArea.toLocaleString('ko-KR') + '㎡ 이상 검토.');
     return true;
