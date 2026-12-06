@@ -506,15 +506,32 @@ const AGENT_TOOL_SCHEMAS = [
 const AGENT_SYSTEM_PROMPT = '너는 관악구 15분 생활권 시뮬레이터의 분석 비서야. '
   + '주어진 도구만 사용해서 실제 데이터에 기반해 한국어로 간결하게 답해. 도구가 반환하지 않은 내용은 지어내지 마.';
 
-async function agentCallModel(config, messages) {
-  const res = await fetch(config.baseURL.replace(/\/$/, '') + '/chat/completions', {
+// Gemini 네이티브 API는 OpenAI 방식의 {type:'function', function:{...}} 래퍼가 아니라
+// functionDeclarations 배열 안에 {name, description, parameters}를 바로 넣는다.
+const AGENT_FUNCTION_DECLARATIONS = AGENT_TOOL_SCHEMAS.map(tool => tool.function);
+
+async function agentCallModel(config, contents) {
+  // Google AI Studio가 발급하는 'AQ.'로 시작하는 신규 키는 OpenAI 호환 엔드포인트(Authorization: Bearer)에서
+  // 인증 오류가 나는 경우가 있어, Gemini 네이티브 generateContent 엔드포인트 + x-goog-api-key 헤더를 사용한다.
+  const base = config.baseURL.replace(/\/$/, '');
+  const url = base + '/models/' + config.model + ':generateContent';
+  const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.apiKey },
-    body: JSON.stringify({ model: config.model, messages, tools: AGENT_TOOL_SCHEMAS, tool_choice: 'auto' }),
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.apiKey },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: AGENT_SYSTEM_PROMPT }] },
+      contents,
+      tools: [{ functionDeclarations: AGENT_FUNCTION_DECLARATIONS }],
+    }),
   });
-  if (!res.ok) throw new Error('에이전트 API 호출 실패 (' + res.status + ')');
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => '');
+    throw new Error('에이전트 API 호출 실패 (' + res.status + ') ' + bodyText.slice(0, 300));
+  }
   const data = await res.json();
-  return data.choices[0].message;
+  const candidate = data.candidates?.[0];
+  if (!candidate?.content) throw new Error('모델 응답이 비어 있어요.');
+  return candidate.content;
 }
 
 const agentHistory = [];
@@ -524,28 +541,31 @@ async function agentAsk(userMessage) {
   if (!config?.apiKey) {
     return '에이전트 API 키가 설정되지 않았어요. dist/agent-config.js 파일에 발급받은 키를 넣어주세요 (agent-config.example.js 참고).';
   }
-  agentHistory.push({ role: 'user', content: userMessage });
-  const messages = [{ role: 'system', content: AGENT_SYSTEM_PROMPT }, ...agentHistory];
-  let reply;
+  agentHistory.push({ role: 'user', parts: [{ text: userMessage }] });
+  let content;
   let guard = 0;
   while (guard++ < 5) {
-    reply = await agentCallModel(config, messages);
-    if (!reply.tool_calls?.length) break;
-    messages.push({ role: 'assistant', content: reply.content ?? null, tool_calls: reply.tool_calls });
-    for (const call of reply.tool_calls) {
-      const fn = window.GwanakAgent.tools[call.function.name];
+    content = await agentCallModel(config, agentHistory);
+    const functionCalls = (content.parts || []).filter(part => part.functionCall);
+    if (!functionCalls.length) break;
+    agentHistory.push(content);
+    const responseParts = [];
+    for (const part of functionCalls) {
+      const { name, args } = part.functionCall;
+      const fn = window.GwanakAgent.tools[name];
       let result;
       try {
-        const args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
-        result = fn ? await fn(args) : { ok: false, message: '알 수 없는 도구예요: ' + call.function.name };
+        result = fn ? await fn(args || {}) : { ok: false, message: '알 수 없는 도구예요: ' + name };
       } catch (err) {
         result = { ok: false, message: '도구 호출 중 오류: ' + err.message };
       }
-      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+      responseParts.push({ functionResponse: { name, response: { name, content: result } } });
     }
+    agentHistory.push({ role: 'user', parts: responseParts });
   }
-  const text = reply?.content ?? '응답을 생성하지 못했어요.';
-  agentHistory.push({ role: 'assistant', content: text });
+  const textPart = (content?.parts || []).find(part => typeof part.text === 'string');
+  const text = textPart?.text ?? '응답을 생성하지 못했어요.';
+  agentHistory.push({ role: 'model', parts: [{ text }] });
   if (agentHistory.length > 20) agentHistory.splice(0, agentHistory.length - 20);
   return text;
 }
@@ -563,6 +583,31 @@ function agentRenderMessage(role, text) {
 function agentSetup() {
   const form = document.getElementById('agentForm');
   const input = document.getElementById('agentInput');
+  const panel = document.getElementById('agentPanel');
+  const toggle = document.getElementById('agentToggle');
+  const closeBtn = document.getElementById('agentClose');
+
+  function openPanel() {
+    if (!panel) return;
+    panel.hidden = false;
+    toggle?.setAttribute('aria-expanded', 'true');
+    input?.focus();
+  }
+  function closePanel() {
+    if (!panel) return;
+    panel.hidden = true;
+    toggle?.setAttribute('aria-expanded', 'false');
+  }
+
+  toggle?.addEventListener('click', () => {
+    if (panel?.hidden) openPanel();
+    else closePanel();
+  });
+  closeBtn?.addEventListener('click', closePanel);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && panel && !panel.hidden) closePanel();
+  });
+
   if (!form || !input) return;
   form.addEventListener('submit', async event => {
     event.preventDefault();

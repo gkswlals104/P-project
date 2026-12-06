@@ -48,6 +48,9 @@
           <button type="button" class="mode" id="scenarioMode" aria-pressed="false">개선안 비교</button>
         </div>
       </div>
+      <button type="button" id="agentToggle" class="agent-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="agentPanel">
+        <span aria-hidden="true">✨</span> AI
+      </button>
     </div>
   </header>
 
@@ -155,15 +158,6 @@
       </section>
       <section id="coveragePanel" class="results coverage-panel" aria-labelledby="coverageTitle" hidden>
         <div class="result-title"><h2 id="coverageTitle">격자별 15분 접근성</h2></div>
-        <section id="agentPanel" class="agent-panel" aria-labelledby="agentTitle">
-          <h3 id="agentTitle">자연어로 물어보기</h3>
-          <div id="agentLog" class="agent-log" role="log" aria-live="polite"></div>
-          <form id="agentForm" class="agent-form">
-            <label for="agentInput" class="sr-only">질문 입력</label>
-            <input id="agentInput" type="text" placeholder="예) 가장 시급하게 개선해야 할 곳은?" autocomplete="off">
-            <button type="submit" class="go">물어보기</button>
-          </form>
-        </section>
         <p id="coverageNote" class="coverage-empty" role="status"></p>
         <div id="coverageProfile" hidden>
           <div class="coverage-grid-meta">
@@ -274,6 +268,18 @@
       <button type="button" id="resetMap" class="reset-map">관악구 전체 보기</button>
     </section>
   </main>
+  <div id="agentPanel" class="agent-panel" aria-labelledby="agentTitle" hidden>
+    <div class="agent-panel-header">
+      <h3 id="agentTitle">AI에게 물어보기</h3>
+      <button type="button" id="agentClose" class="agent-close" aria-label="닫기">×</button>
+    </div>
+    <div id="agentLog" class="agent-log" role="log" aria-live="polite"></div>
+    <form id="agentForm" class="agent-form">
+      <label for="agentInput" class="sr-only">질문 입력</label>
+      <input id="agentInput" type="text" placeholder="예) 가장 시급하게 개선해야 할 곳은?" autocomplete="off">
+      <button type="submit" class="go">물어보기</button>
+    </form>
+  </div>
   <noscript>지도를 사용하려면 브라우저에서 JavaScript를 켜 주세요.</noscript>
 </body>
 </html>

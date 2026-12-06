@@ -305,12 +305,19 @@ input[type=search]::placeholder { color: #5b6f78; }
 }
 
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
-.agent-panel { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin: 10px 0 16px; background: var(--surface); }
-.agent-panel h3 { margin: 0 0 8px; font-size: .95rem; color: var(--navy); }
-.agent-log { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.agent-toggle { display: flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 16px; border: 0; border-radius: 9px; background: linear-gradient(135deg, #208995, #1c5270); color: #fff; font-size: .86rem; font-weight: 750; white-space: nowrap; box-shadow: 0 2px 8px rgba(28,82,112,.25); }
+.agent-toggle[aria-expanded="true"] { background: var(--navy); }
+.agent-panel { position: fixed; right: 20px; bottom: 20px; width: min(360px, calc(100vw - 40px)); max-height: min(520px, calc(100vh - 100px)); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 14px; padding: 12px; background: var(--surface); box-shadow: 0 12px 32px rgba(15,35,50,.22); z-index: 2000; }
+.agent-panel[hidden] { display: none; }
+.agent-panel-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.agent-panel-header h3 { margin: 0; font-size: .95rem; color: var(--navy); }
+.agent-close { border: 0; background: transparent; font-size: 1.2rem; line-height: 1; color: var(--muted); padding: 2px 6px; border-radius: 6px; }
+.agent-close:hover { background: var(--border); }
+.agent-log { flex: 1 1 auto; min-height: 120px; max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .agent-log:empty::before { content: "관악구 생활권에 대해 자연어로 물어보세요."; color: var(--muted); font-size: .85rem; }
 .agent-message { padding: 7px 10px; border-radius: 8px; font-size: .88rem; line-height: 1.45; white-space: pre-wrap; max-width: 92%; }
 .agent-message--user { align-self: flex-end; background: var(--navy); color: #fff; }
 .agent-message--assistant { align-self: flex-start; background: #fff; border: 1px solid var(--border); color: var(--ink); }
 .agent-form { display: flex; gap: 6px; }
 .agent-form input { flex: 1; min-height: 38px; border: 1px solid var(--border); border-radius: 6px; padding: 0 10px; }
+@media (max-width: 640px) { .agent-panel { right: 10px; left: 10px; bottom: 10px; width: auto; } }
