@@ -194,12 +194,33 @@ function toolTimeToNearest({ query, gridId, type } = {}) {
   };
 }
 
+// ⑥ 시설유형별 약점 — 관악구 전체에서 어떤 분야(상업/의료/교육·보육/문화·여가/행정·복지)가
+// 가장 부족한지, 분야별로 15분 내 완전히 도달 가능한 인구 비율을 집계해 약한 순으로 반환한다.
+function toolCategoryWeakness() {
+  const model = agentActiveModel();
+  const cells = getGridCells().filter(cell => cell.population > 0);
+  const totalPopulation = cells.reduce((sum, cell) => sum + cell.population, 0);
+  const ranking = COVERAGE_CATEGORIES.map(category => {
+    const result = gridAccess.coverage(model, category);
+    let reachedPopulation = 0;
+    for (const cell of cells) {
+      const row = result.rows.get(cell.grid_id);
+      if (row?.kind === 'reached') reachedPopulation += cell.population;
+    }
+    const reachedPercent = totalPopulation ? Math.round((reachedPopulation / totalPopulation) * 1000) / 10 : null;
+    return { label: category.label, reachedPercent, reachedPopulation, totalPopulation };
+  });
+  ranking.sort((a, b) => (a.reachedPercent ?? 0) - (b.reachedPercent ?? 0));
+  return { ok: true, ranking };
+}
+
 window.GwanakAgent.tools = {
   search_place: toolSearchPlace,
   top_priority_grids: toolTopPriorityGrids,
   equity_grids: toolEquityGrids,
   diagnose_grid: toolDiagnoseGrid,
   time_to_nearest: toolTimeToNearest,
+  category_weakness: toolCategoryWeakness,
 };
 
 const AGENT_TOOL_SCHEMAS = [
@@ -269,6 +290,14 @@ const AGENT_TOOL_SCHEMAS = [
         },
         required: ['type'],
       },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'category_weakness',
+      description: '관악구 전체에서 어떤 생활 서비스 분야(상업/의료/교육·보육/문화·여가/행정·복지)가 가장 부족한지, 분야별로 15분 내 완전히 도달 가능한 인구 비율을 집계해 약한 순서대로 반환한다.',
+      parameters: { type: 'object', properties: {} },
     },
   },
 ];
