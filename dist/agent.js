@@ -214,6 +214,88 @@ function toolCategoryWeakness() {
   return { ok: true, ranking };
 }
 
+// ③ 후보 비교 — 검토할 장소를 기준으로 15분 사각지대를 가장 많이 해소하는 신규 시설 후보
+// 두 곳을 추천한다 (recommend()를 그대로 사용, 기존 "개선안 비교" 탭과 같은 로직).
+async function toolCompareCandidates({ query, type } = {}) {
+  if (!query) return { ok: false, message: '검토할 장소(아파트 단지명·주소)를 알려주세요.' };
+  const matches = choices(query, 'coverageSearch');
+  if (!matches.length) return { ok: false, message: `"${query}"에 해당하는 장소를 찾지 못했어요.` };
+  const place = matches[0];
+
+  const model = agentActiveModel();
+  if (!model.bounds.contains(place.point)) return { ok: false, message: '해당 장소는 관악구 분석 범위 밖이에요.' };
+  const start = place.gridId ? gridAccess.originFor(model, place.gridId) : startFor(model.network, model.access, place);
+  if (!start) return { ok: false, message: '검토할 지점을 현재 도로망에 연결할 수 없어요.' };
+
+  let scenarioType = 'hospital-care';
+  let matchedEntry = SCENARIO_FACILITY_TYPES.get(scenarioType);
+  if (type) {
+    matchedEntry = null;
+    for (const [key, entry] of SCENARIO_FACILITY_TYPES) {
+      if (entry.label.includes(type) || type.includes(entry.label) || key.includes(type)) {
+        scenarioType = key;
+        matchedEntry = entry;
+        break;
+      }
+    }
+    if (!matchedEntry) return { ok: false, message: `"${type}"에 해당하는 시설 유형을 찾지 못했어요.` };
+  }
+
+  const existing = facilitiesOfType(model.access, scenarioType).filter(([, entrances]) => entrances.length);
+  if (!existing.length) {
+    return { ok: false, message: '이 시설 유형은 도로망에 연결된 기존 시설 자료가 없어 추천을 계산할 수 없어요.' };
+  }
+  if (!populationData || !recommendationData || !window.FacilityRecommendation) {
+    return { ok: false, message: '후보 추천에 필요한 격자 또는 부지 자료를 불러오지 못했어요.' };
+  }
+
+  const parcels = await loadParcels();
+  if (!parcels) return { ok: false, message: '필지 자료를 불러오지 못했어요.' };
+  recommendationParcels ??= new Map(parcels.map(parcel => [parcel.pnu, parcel]));
+
+  const baseline = gridBaseline(model, scenarioType, existing.flatMap(([, entrances]) => entrances));
+  const result = await window.FacilityRecommendation.recommend({
+    routing, gridAccess, baseline, start, type: scenarioType, group: existing[0][0].group,
+    ...recommendationData, parcels: recommendationParcels, nearbyWalk: candidateData.nearbyWalk,
+    matchesParcel: ({ point, pnu }) => candidateData.compare(point).parcel.pnu === pnu,
+    limit: MAX_TIME, gateDistance: GATE_SNAP_M,
+  });
+
+  const { recommendations, regionalPopulation, reviewPopulation, checked } = result;
+  if (!recommendations.length) {
+    if (regionalPopulation > 0) {
+      return {
+        ok: true, place: place.name, label: matchedEntry.label, found: false,
+        message: `${matchedEntry.label} 15분 사각지대 인구 ${regionalPopulation}명. ` + (checked
+          ? `도로망에 연결된 부지 ${checked}곳을 검토했지만 조건을 만족하는 부지를 찾지 못했어요.`
+          : '면적·용도지역 등 부지 기준을 충족하는 후보를 찾지 못했어요.'),
+      };
+    }
+    if (reviewPopulation > 0) {
+      return {
+        ok: true, place: place.name, label: matchedEntry.label, found: false,
+        message: `검토 지역 주민 ${reviewPopulation}명이 모두 기존 ${matchedEntry.label} 시설에 15분 안에 갈 수 있어요. 신규 수혜 인구는 0명이에요.`,
+      };
+    }
+    return {
+      ok: true, place: place.name, label: matchedEntry.label, found: false,
+      message: '이 출발지의 15분 검토 지역에서 분석 가능한 거주 격자를 찾지 못했어요.',
+    };
+  }
+  const [one, two] = recommendations;
+  return {
+    ok: true,
+    place: place.name,
+    label: matchedEntry.label,
+    found: true,
+    candidate1: { name: one.name, point: one.point, newlyReachedPopulation: one.local },
+    candidate2: two ? {
+      name: two.name, point: two.point, newlyReachedPopulation: two.local,
+      exclusiveNewlyReachedPopulation: two.exclusiveLocal, separationMeters: Math.round(two.separationM),
+    } : null,
+  };
+}
+
 window.GwanakAgent.tools = {
   search_place: toolSearchPlace,
   top_priority_grids: toolTopPriorityGrids,
@@ -221,6 +303,7 @@ window.GwanakAgent.tools = {
   diagnose_grid: toolDiagnoseGrid,
   time_to_nearest: toolTimeToNearest,
   category_weakness: toolCategoryWeakness,
+  compare_candidates: toolCompareCandidates,
 };
 
 const AGENT_TOOL_SCHEMAS = [
@@ -300,6 +383,21 @@ const AGENT_TOOL_SCHEMAS = [
       parameters: { type: 'object', properties: {} },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'compare_candidates',
+      description: '검토할 장소(아파트 단지명·주소)를 기준으로, 지정한 시설 유형의 15분 사각지대를 가장 많이 해소하는 신규 부지 후보 두 곳을 추천하고 각각의 신규 수혜 인구를 비교한다. 결과 계산에 시간이 다소 걸릴 수 있다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '검토할 장소명(아파트 단지명·주소)' },
+          type: { type: 'string', description: '검토할 시설 유형 (기본값: 병원급 진료). 예: 병원, 도서관, 어린이집, 공원' },
+        },
+        required: ['query'],
+      },
+    },
+  },
 ];
 
 const AGENT_SYSTEM_PROMPT = '너는 관악구 15분 생활권 시뮬레이터의 분석 비서야. '
@@ -336,7 +434,7 @@ async function agentAsk(userMessage) {
       let result;
       try {
         const args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
-        result = fn ? fn(args) : { ok: false, message: '알 수 없는 도구예요: ' + call.function.name };
+        result = fn ? await fn(args) : { ok: false, message: '알 수 없는 도구예요: ' + call.function.name };
       } catch (err) {
         result = { ok: false, message: '도구 호출 중 오류: ' + err.message };
       }
