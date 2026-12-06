@@ -23,6 +23,7 @@
   <script defer src="recommendation-data.js"></script>
   <script defer src="recommendation.js?v=site-alternative"></script>
   <script defer src="app.js?v=guided-coverage"></script>
+  <script defer src="share-export.js"></script>
   <script defer src="agent-config.js"></script>
   <script defer src="agent.js?v=agent-core"></script>
 </head>
@@ -203,6 +204,12 @@
       </section>
       <section id="scenarioPanel" class="results scenario-panel" aria-labelledby="scenarioTitle" hidden>
         <div class="result-title"><h2 id="scenarioTitle">시설 추가 전후 비교</h2></div>
+        <div class="share-actions" role="group" aria-label="결과 저장과 재현">
+          <button type="button" id="exportCsv" title="비교표와 분석 조건을 CSV로 저장해요">CSV 저장</button>
+          <button type="button" id="importCsv" title="저장한 CSV의 조건으로 다시 계산해요">CSV 불러오기</button>
+          <input type="file" id="importCsvFile" accept=".csv,text/csv" hidden>
+        </div>
+        <p id="shareStatus" class="routing-note share-status" role="status" hidden></p>
         <ul id="scenarioResults" class="scenario-results" aria-live="polite"></ul>
         <p class="routing-note scenario-note">출발지에서 기존 시설과 각 후보의 가상 출입구까지 걸리는 시간을 비교해요.</p>
         <section class="population-impact" aria-labelledby="impactTitle">

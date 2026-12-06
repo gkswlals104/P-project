@@ -452,12 +452,16 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
 // 지도 표시에 실패해도 답변은 계속 진행한다.
 // 채팅창이 지도를 가리면, 가려지지 않은 왼쪽 공간 안에 후보와 수혜 격자가 다 보이도록 지도를 다시 맞춘다.
 function agentFitVisibleMap() {
+  const points = ['origin', 'one', 'two'].map(slot => scenario[slot]?.point).filter(Boolean);
+  if (!points.length) return;
+  const bounds = L.latLngBounds(points);
+  for (const { cell } of analysisByGrid.values()) bounds.extend(cell.bounds);
+  agentFitBoundsVisible(bounds);
+}
+
+function agentFitBoundsVisible(bounds) {
   try {
     const panel = document.getElementById('agentPanel');
-    const points = ['origin', 'one', 'two'].map(slot => scenario[slot]?.point).filter(Boolean);
-    if (!points.length) return;
-    const bounds = L.latLngBounds(points);
-    for (const { cell } of analysisByGrid.values()) bounds.extend(cell.bounds);
     const mapRect = map.getContainer().getBoundingClientRect();
     let right = 20;
     if (panel && !panel.hidden) {
@@ -472,10 +476,77 @@ function agentFitVisibleMap() {
   }
 }
 
+// ---- 격자 목록 답변을 지도에 ①②③으로 표시 ----
+let agentGridLayer = null;
+function agentClearGridHighlight() {
+  agentGridLayer?.clearLayers();
+}
+
+function agentHighlightGrids(items) {
+  const cells = new Map(getGridCells().map(cell => [cell.grid_id, cell]));
+  const rows = (items || []).filter(item => item?.gridId && cells.has(item.gridId)).slice(0, 20);
+  if (!rows.length) return 0;
+  agentGridLayer ??= L.layerGroup().addTo(map);
+  agentGridLayer.clearLayers();
+  const bounds = L.latLngBounds([]);
+  const escape = text => String(text).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  rows.forEach((item, index) => {
+    const cell = cells.get(item.gridId);
+    const rank = String.fromCharCode(0x2460 + index); // ①②③…
+    const name = item.location ?? '격자 ' + item.gridId;
+    const facts = [];
+    if (item.population != null) facts.push('인구 ' + Number(item.population).toLocaleString('ko-KR') + '명');
+    if (item.scorePercent != null) facts.push('점수 ' + item.scorePercent + '%');
+    const popup = '<div class="agent-grid-popup"><strong>' + rank + ' ' + escape(name) + '</strong>'
+      + '<span>' + escape(facts.join(' · ')) + '</span><small>격자 ' + escape(item.gridId) + '</small>'
+      + '<button type="button" class="agent-grid-diagnose">이 격자 진단 보기</button></div>';
+    // 번호·사각형을 누르면 지도 클릭(출발지 변경)으로 넘어가지 않고, 그 격자로 확대해 정보 말풍선을 연다
+    const open = event => {
+      if (event) L.DomEvent.stop(event);
+      map.setView(cell.point, Math.max(map.getZoom(), 17), { animate: true });
+      L.popup({ offset: [0, -10], autoPan: true, className: 'agent-grid-popup-wrap' })
+        .setLatLng(cell.point).setContent(popup).openOn(map);
+      setTimeout(() => {
+        document.querySelector('.agent-grid-popup .agent-grid-diagnose')?.addEventListener('click', () => {
+          map.closePopup();
+          agentDiagnoseGridOnMap(cell);
+        }, { once: true });
+      }, 0);
+    };
+    L.polygon(cell.ring, { color: '#d93025', weight: 2.5, fillColor: '#ff6b5e', fillOpacity: .32, bubblingMouseEvents: false })
+      .bindTooltip(rank + ' ' + name + (facts.length ? ' · ' + facts.join(' · ') : ''), { sticky: true })
+      .on('click', open)
+      .addTo(agentGridLayer);
+    L.marker(cell.point, {
+      keyboard: true, bubblingMouseEvents: false, title: rank + ' ' + name, riseOnHover: true,
+      icon: L.divIcon({ className: 'agent-grid-badge', html: '<span>' + (index + 1) + '</span>', iconSize: [26, 26] }),
+    }).on('click', open).addTo(agentGridLayer);
+    bounds.extend(cell.bounds);
+  });
+  agentFitBoundsVisible(bounds);
+  return rows.length;
+}
+
+// 사각지대 탭으로 넘어가 해당 격자의 레이더 진단을 연다
+function agentDiagnoseGridOnMap(cell) {
+  try {
+    if (state.mode !== 'coverage') setMode('coverage');
+    const select = (tries = 0) => {
+      if (!analysisByGrid.size && tries < 20) return requestAnimationFrame(() => select(tries + 1));
+      selectCoverageGrid(L.latLng(cell.point[0], cell.point[1]));
+      map.setView(cell.point, Math.max(map.getZoom(), 16), { animate: false });
+    };
+    select();
+  } catch (err) {
+    console.warn('[agent] 격자 진단 열기 실패', err);
+  }
+}
+
 let agentLastScenario = null;
 function agentShowOnScenarioMap(args) {
   agentLastScenario = args;
   const { origin, scenarioType, one, two, regionalPopulation, minArea, label } = args;
+  agentClearGridHighlight();
   try {
     clearRecommendation();
     scenario.type = byId('scenarioType').value = scenarioType;
@@ -856,6 +927,7 @@ const AGENT_SYSTEM_PROMPT = [
   '3) 보행: 후보 반경 100m 이내 어느 도로에서, 어느 집계 기간(period)에 보행 통행이 몇 건 집계됐는지.',
   '"해결하려면?", "어떻게 개선해?"처럼 직전 답변에 이어 묻는 경우에는 반드시 직전 진단에서 부족했던 시설 분야를 type으로 써서 후보를 추천해. 부족한 분야가 여러 개면 초과 시간이 가장 큰 분야 하나로 먼저 추천하고, 나머지 분야도 원하면 이어서 볼 수 있다고 안내해. 시설 유형을 알 수 없으면 추측하지 말고 어떤 시설을 검토할지 물어봐.',
   '후보를 추천할 때는 비교 부분에서 부지 제약으로 제외된 필지 여부를 한 문장으로 꼭 밝혀. excludedCandidate가 없을 때만 "부지 제약 때문에 놓친 더 나은 필지는 없었다"고 쓰고, excludedCandidate가 있을 때는 이 문장을 절대 쓰지 말고 "수혜 인구는 더 크지만 부지 제약으로 제외된 필지가 있었다"로만 써. 두 문장을 함께 쓰지 마. 사용자가 제외된 필지를 물으면 이 내용과 검토한 필지 수로 답해.',
+  '격자 목록을 답할 때는 도구 결과 순서 그대로 1, 2, 3… 번호를 붙여. 지도에도 같은 번호로 표시돼. "지도에 표시했다"는 문장은 코드가 붙이니 직접 쓰지 마.',
   '"1위", "가장"처럼 순위를 말할 때는 무엇을 기준으로 한 순위인지 함께 밝혀. 혜택을 못 받는 인구 밀집 지역은 "15분 생활권 점수가 50% 이하인 곳 중 인구가 가장 많은 곳"이고, 개선이 시급한 곳은 "15분 생활권 점수가 가장 낮은 곳"이야. 두 기준을 섞어 말하지 마.',
   '결과에 targetCheck가 있으면, 추천 후보가 처음 찾은 목표 지역을 실제로 해결하는지를 답변 결론에 반드시 쉬운 말로 밝혀. status가 not_solved면 "추천 후보로는 목표 지역 자체는 해결되지 않고 주변 주민만 혜택을 받는다"는 점과 그 이유를 가장 중요한 결론으로 먼저 말해.',
   '여러 단계를 이어서 처리할 때(격자 찾기 → 진단 → 부지 추천)는 앞 단계에서 받은 격자 번호를 그대로 다음 도구의 gridId로 넘겨. 주소 문자열로 다시 검색하지 마.',
@@ -1043,6 +1115,7 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
   const MAX_STEPS = 6;
   let forceTools = false;
   const calledTools = new Set(); // 이번 질문에서 실제로 부른 도구
+  let highlighted = 0; // 지도에 표시한 격자 수
   // 이전 질문들에서 받은 도구 결과가 대화 기록에 있으면, 그걸 근거로 한 후속 답변(예: "나머지 격자도 보여줘")은 허용
   const hadToolResults = agentHistory.slice(0, -1).some(c => (c.parts || []).some(part => part.functionResponse));
   while (guard++ < MAX_STEPS) {
@@ -1090,6 +1163,9 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
         result = { ok: false, message: err.name === 'TimeoutError' ? err.message : '도구 호출 중 오류: ' + err.message };
       }
       agentAttachLocations(result);
+      if ((name === 'top_priority_grids' || name === 'equity_grids') && Array.isArray(result)) {
+        try { highlighted = agentHighlightGrids(result); } catch (err) { console.warn('[agent] 격자 표시 실패', err); }
+      }
       responseParts.push({ functionResponse: { name, response: { name, content: result } } });
     }
     agentHistory.push({ role: 'user', parts: responseParts });
@@ -1098,7 +1174,12 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
   let text = (content?.parts || [])
     .filter(part => typeof part.text === 'string' && !part.thought)
     .map(part => part.text).join('').trim() || '응답을 생성하지 못했어요.';
-  text = agentEnsureMapShown(text, calledTools);
+  // 격자를 이미 지도에 표시한 경우에는 후보 다시 보여주기 안전장치를 돌리지 않는다
+  if (!highlighted) text = agentEnsureMapShown(text, calledTools);
+  if (highlighted) {
+    const marks = Array.from({ length: Math.min(highlighted, 20) }, (_, i) => String.fromCharCode(0x2460 + i)).join('');
+    text += `\n\n지도에 ${marks}으로 표시했어요. 칸에 마우스를 올리면 인구와 점수가 보여요.`;
+  }
   agentHistory.push({ role: 'model', parts: [{ text }] });
   return text;
 }
@@ -1134,6 +1215,7 @@ async function agentAsk(userMessage, { signal, onStatus } = {}) {
   const historyStart = agentHistory.length;
   const askStarted = performance.now();
   agentHistory.push({ role: 'user', parts: [{ text: userMessage }] });
+  agentClearGridHighlight();
   const order = agentModelOrder(config);
   const canSwitch = model => order.indexOf(model) < order.length - 1;
   let start = 0;
@@ -1266,6 +1348,9 @@ function agentHideTyping() {
 }
 
 function agentSetup() {
+  for (const id of ['reachMode', 'coverageMode', 'scenarioMode']) {
+    document.getElementById(id)?.addEventListener('click', agentClearGridHighlight);
+  }
   const form = document.getElementById('agentForm');
   const input = document.getElementById('agentInput');
   // 입력칸 높이를 내용에 맞춰 늘린다 (최대 120px, 넘으면 스크롤)
