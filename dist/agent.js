@@ -296,6 +296,84 @@ async function toolCompareCandidates({ query, type } = {}) {
   };
 }
 
+// ⑦ 가상 시나리오 비교 — 사용자가 직접 지정한 두 좌표에 같은 시설 유형을 지었을 때
+// 신규로 15분 안에 도달 가능해지는 인구를 비교한다. fitsParcel은 recommendation.js의
+// 내부(비공개) 함수라 외부에서 호출할 수 없으므로, 그 로직을 그대로 옮겨와 유지한다.
+const AGENT_OPEN_SPACE_TYPES = new Set(['공원', '놀이터', '공원·놀이터', '운동장', '자연보호공간']);
+function agentFitsParcel(parcel, uses, minArea, type) {
+  if (parcel.landUse !== '대' || parcel.greenbelt || parcel.areaM2 < minArea || !(parcel.roadBoundaryM >= 2)) return false;
+  if (AGENT_OPEN_SPACE_TYPES.has(type)) {
+    return !uses.length && parcel.zones.some(zone => /주거|녹지/.test(zone));
+  }
+  return !uses.some(use => /공동주택|단독주택|공장|위험물 저장|발전시설/.test(use))
+    && parcel.zones.some(zone => /주거|상업|준공업/.test(zone));
+}
+
+function agentResolveScenarioType(type) {
+  if (!type) return { scenarioType: 'hospital-care', matchedEntry: SCENARIO_FACILITY_TYPES.get('hospital-care') };
+  for (const [key, entry] of SCENARIO_FACILITY_TYPES) {
+    if (entry.label.includes(type) || type.includes(entry.label) || key.includes(type)) {
+      return { scenarioType: key, matchedEntry: entry };
+    }
+  }
+  return { scenarioType: null, matchedEntry: null };
+}
+
+async function toolCompareScenario({ point1, point2, type, label1, label2 } = {}) {
+  const isPoint = p => Array.isArray(p) && p.length === 2 && p.every(n => typeof n === 'number');
+  if (!isPoint(point1) || !isPoint(point2)) {
+    return { ok: false, message: '두 후보 지점을 각각 [위도, 경도] 형태로 알려주세요.' };
+  }
+  const model = agentActiveModel();
+  if (!model.bounds.contains(point1) || !model.bounds.contains(point2)) {
+    return { ok: false, message: '후보 지점 중 하나 이상이 관악구 분석 범위 밖이에요.' };
+  }
+  const { scenarioType, matchedEntry } = agentResolveScenarioType(type);
+  if (!scenarioType) return { ok: false, message: `"${type}"에 해당하는 시설 유형을 찾지 못했어요.` };
+
+  const existing = facilitiesOfType(model.access, scenarioType).filter(([, entrances]) => entrances.length);
+  if (!existing.length) {
+    return { ok: false, message: '이 시설 유형은 도로망에 연결된 기존 시설 자료가 없어 비교를 계산할 수 없어요.' };
+  }
+  const baseline = gridBaseline(model, scenarioType, existing.flatMap(([, entrances]) => entrances));
+  const minArea = window.FacilityRecommendation.minimumArea(scenarioType, existing[0][0].group);
+
+  const parcels = await loadParcels();
+  if (parcels) recommendationParcels ??= new Map(parcels.map(parcel => [parcel.pnu, parcel]));
+
+  function evaluate(point, label) {
+    const entrance = routing.snap(model.network, point, GATE_SNAP_M);
+    if (!entrance) return { label: label ?? null, point, newlyReachedPopulation: null, message: '이 지점을 도로망에 연결하지 못했어요.' };
+    let siteCheck = null;
+    if (parcels) {
+      const info = candidateData.compare(point);
+      if (info.parcel.status === 'found') {
+        const uses = recommendationData?.buildingUses?.[info.parcel.pnu] ?? [];
+        siteCheck = {
+          parcelFound: true, address: info.parcel.address, areaM2: info.parcel.areaM2,
+          fitsSiteCriteria: agentFitsParcel(info.parcel, uses, minArea, scenarioType),
+        };
+      } else {
+        siteCheck = { parcelFound: false, status: info.parcel.status };
+      }
+    }
+    const { benefit } = gridAccess.addFacility(baseline, entrance);
+    return { label: label ?? null, point, siteCheck, newlyReachedPopulation: benefit.newlyCovered };
+  }
+
+  const candidate1 = evaluate(point1, label1);
+  const candidate2 = evaluate(point2, label2);
+  const p1 = candidate1.newlyReachedPopulation ?? -1;
+  const p2 = candidate2.newlyReachedPopulation ?? -1;
+  return {
+    ok: true,
+    facilityType: matchedEntry.label,
+    candidate1,
+    candidate2,
+    better: p1 === p2 ? null : p1 > p2 ? 1 : 2,
+  };
+}
+
 window.GwanakAgent.tools = {
   search_place: toolSearchPlace,
   top_priority_grids: toolTopPriorityGrids,
@@ -304,6 +382,7 @@ window.GwanakAgent.tools = {
   time_to_nearest: toolTimeToNearest,
   category_weakness: toolCategoryWeakness,
   compare_candidates: toolCompareCandidates,
+  compare_scenario: toolCompareScenario,
 };
 
 const AGENT_TOOL_SCHEMAS = [
@@ -395,6 +474,30 @@ const AGENT_TOOL_SCHEMAS = [
           type: { type: 'string', description: '검토할 시설 유형 (기본값: 병원급 진료). 예: 병원, 도서관, 어린이집, 공원' },
         },
         required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'compare_scenario',
+      description: '사용자가 직접 지정한 두 후보 지점(위도, 경도)에 같은 시설 유형을 지었을 때 각각 신규로 15분 안에 도달 가능해지는 인구를 계산해 비교한다. "A 부지 대신 B 부지에 지으면?" 같은 질문에 사용한다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          point1: {
+            type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2,
+            description: '후보 1의 [위도, 경도]',
+          },
+          point2: {
+            type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2,
+            description: '후보 2의 [위도, 경도]',
+          },
+          label1: { type: 'string', description: '후보 1의 이름 (선택)' },
+          label2: { type: 'string', description: '후보 2의 이름 (선택)' },
+          type: { type: 'string', description: '검토할 시설 유형 (기본값: 병원급 진료). 예: 병원, 도서관, 어린이집, 공원' },
+        },
+        required: ['point1', 'point2'],
       },
     },
   },
