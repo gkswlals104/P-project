@@ -23,6 +23,8 @@
   <script defer src="recommendation-data.js"></script>
   <script defer src="recommendation.js?v=site-alternative"></script>
   <script defer src="app.js?v=guided-coverage"></script>
+  <script defer src="agent-config.js"></script>
+  <script defer src="agent.js?v=agent-core"></script>
 </head>
 <body>
   <header class="top">
@@ -153,6 +155,15 @@
       </section>
       <section id="coveragePanel" class="results coverage-panel" aria-labelledby="coverageTitle" hidden>
         <div class="result-title"><h2 id="coverageTitle">격자별 15분 접근성</h2></div>
+        <section id="agentPanel" class="agent-panel" aria-labelledby="agentTitle">
+          <h3 id="agentTitle">자연어로 물어보기</h3>
+          <div id="agentLog" class="agent-log" role="log" aria-live="polite"></div>
+          <form id="agentForm" class="agent-form">
+            <label for="agentInput" class="sr-only">질문 입력</label>
+            <input id="agentInput" type="text" placeholder="예) 가장 시급하게 개선해야 할 곳은?" autocomplete="off">
+            <button type="submit" class="go">물어보기</button>
+          </form>
+        </section>
         <p id="coverageNote" class="coverage-empty" role="status"></p>
         <div id="coverageProfile" hidden>
           <div class="coverage-grid-meta">
