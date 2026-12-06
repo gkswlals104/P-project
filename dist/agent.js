@@ -293,6 +293,7 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
   if (!model.bounds.contains(place.point)) return { ok: false, message: '해당 장소는 관악구 분석 범위 밖이에요.' };
   let start = place.gridId ? gridAccess.originFor(model, place.gridId) : startFor(model.network, model.access, place);
   let startNote = null;
+  let mapOrigin = place.gridId ? { name: place.name, point: place.point, gridId: place.gridId } : place;
   if (!start) {
     // '신림동'처럼 넓은 지명은 대표 지점이 도로에서 멀어 연결이 안 될 수 있다.
     // 그럴 때는 대표 지점에서 가장 가까운 거주 격자를 기준점으로 삼는다.
@@ -303,6 +304,7 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
       const origin = gridAccess.originFor(model, cell.grid_id);
       if (!origin) continue;
       start = origin;
+      mapOrigin = { name: agentGridLocation(cell.grid_id) ?? '거주 격자 ' + cell.grid_id, point: cell.point, gridId: cell.grid_id };
       startNote = `'${place.name}'은 넓은 지역 이름이라, 대표 지점에서 약 ${Math.round(distance)}m 떨어진 가장 가까운 거주 격자(`
         + `${agentGridLocation(cell.grid_id) ?? cell.grid_id})를 기준으로 검토함`;
       break;
@@ -416,6 +418,7 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
     }
     return { ...base, message: '이 출발지의 15분 검토 지역에서 분석 가능한 거주 격자를 찾지 못했어요.' };
   }
+  agentShowOnScenarioMap({ origin: mapOrigin, scenarioType, one, two, regionalPopulation, minArea, label: matchedEntry.label });
   const candidate1 = describe(one);
   const candidate2 = two ? { ...describe(two), separationMetersFromCandidate1: Math.round(two.separationM) } : null;
   const comparison = two ? agentCompareEvidence(candidate1, candidate2, one.grids || [], two.grids || []) : { findings: [] };
@@ -443,6 +446,47 @@ async function toolCompareCandidates({ query, gridId, type } = {}, { signal, onS
       : `부지 기준을 아깝게 못 맞춘 필지(면적이 최소 기준의 70% 이상이고 주택이 없는 필지) ${result.constrainedChecked ?? 0}곳도 계산했지만, 후보1보다 수혜 인구가 큰 곳은 없음. 즉 부지 제약 때문에 더 좋은 곳을 놓친 경우는 없음`,
     comparison,
   };
+}
+
+// AI가 추천한 후보 두 곳을 '개선안 비교' 탭에 그대로 띄운다 (화면의 자동 추천과 같은 방식).
+// 지도 표시에 실패해도 답변은 계속 진행한다.
+let agentLastScenario = null;
+function agentShowOnScenarioMap(args) {
+  agentLastScenario = args;
+  const { origin, scenarioType, one, two, regionalPopulation, minArea, label } = args;
+  try {
+    clearRecommendation();
+    scenario.type = byId('scenarioType').value = scenarioType;
+    scenario.origin = origin;
+    setPlaceInput('scenarioOrigin', origin);
+    scenario.one = { name: one.name, point: one.point };
+    scenario.two = two ? { name: two.name, point: two.point } : null;
+    scenario.effect = 'both';
+    recommendationReport = { one, two, regionalPopulation, minArea };
+    setScenarioTarget('one');
+    setMode('scenario');
+    recommendationContext = recommendationKey();
+    renderScenario(true);
+    showRecommendationStatus(`AI 추천 · ${label} 후보 ${two ? 2 : 1}곳 · 검토 지역 사각지대 인구 `
+      + people(regionalPopulation) + ' · 대지 ' + minArea.toLocaleString('ko-KR') + '㎡ 이상 검토.');
+    return true;
+  } catch (err) {
+    console.warn('[agent] 개선안 비교 탭 표시 실패', err);
+    return false;
+  }
+}
+
+// ⑨ 지도에 다시 보여주기 — 마지막으로 추천한 후보를 개선안 비교 탭에 다시 띄운다.
+function toolShowCandidatesOnMap() {
+  if (!agentLastScenario) {
+    return { ok: false, message: '아직 추천한 후보가 없어요. 먼저 장소와 시설 종류로 신규 부지 추천을 해야 지도에 보여줄 수 있어요.' };
+  }
+  const shown = agentShowOnScenarioMap(agentLastScenario);
+  const { origin, one, two, label } = agentLastScenario;
+  return shown
+    ? { ok: true, shown: true, facilityType: label, origin: origin.name, candidate1: one.name, candidate2: two?.name ?? null,
+        message: '개선안 비교 탭으로 전환해 후보 위치와 새로 혜택받는 격자를 지도에 표시했어요.' }
+    : { ok: false, message: '지도에 표시하는 중 문제가 생겼어요.' };
 }
 
 // ⑦ 가상 시나리오 비교 — 사용자가 직접 지정한 두 좌표에 같은 시설 유형을 지었을 때
@@ -639,9 +683,18 @@ window.GwanakAgent.tools = {
   category_weakness: toolCategoryWeakness,
   compare_candidates: toolCompareCandidates,
   compare_scenario: toolCompareScenario,
+  show_candidates_on_map: toolShowCandidatesOnMap,
 };
 
 const AGENT_TOOL_SCHEMAS = [
+  {
+    type: 'function',
+    function: {
+      name: 'show_candidates_on_map',
+      description: '가장 최근에 추천한 신규 부지 후보를 지도의 개선안 비교 탭에 다시 표시한다. 사용자가 "지도에 보여줘", "개선안 비교에서 보여줘", "위치 보여줘"처럼 방금 추천한 후보를 화면에서 보고 싶어 할 때 사용한다.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
   {
     type: 'function',
     function: {
@@ -762,6 +815,7 @@ const AGENT_TOOL_SCHEMAS = [
 
 const AGENT_SYSTEM_PROMPT = [
   '너는 관악구 15분 생활권 시뮬레이터의 분석 비서야. 반드시 도구를 호출해서 얻은 값만 근거로 한국어로 답해.',
+  '관악구 생활권과 관계없거나 뜻을 알 수 없는 입력(예: 숫자·기호만 나열, 인사)에는 도구를 부르지 말고, 숫자 없이 짧게 무엇을 도와줄 수 있는지 안내해. 예: "질문을 이해하지 못했어요. 관악구의 생활시설, 사각지대, 신규 부지 추천 등에 대해 물어봐 주세요."',
   '지역·시설·인구·시간·점수에 관한 질문에는 반드시 먼저 도구를 호출해. 도구를 호출하지 않고 수치·지명·격자 번호를 말하는 것은 금지야.',
   '모든 답변의 수치에는 근거가 있어야 해. 수치를 말할 때는 그것이 어떤 자료·기준에서 나온 값인지 함께 밝혀.',
   '도구 결과에 없는 수치·지명·사실은 절대 지어내지 마. 자료가 없거나 확인되지 않으면 "자료 없음" 또는 "확인 불가"라고 분명히 말해.',
@@ -782,6 +836,8 @@ const AGENT_SYSTEM_PROMPT = [
   '"1위", "가장"처럼 순위를 말할 때는 무엇을 기준으로 한 순위인지 함께 밝혀. 혜택을 못 받는 인구 밀집 지역은 "15분 생활권 점수가 50% 이하인 곳 중 인구가 가장 많은 곳"이고, 개선이 시급한 곳은 "15분 생활권 점수가 가장 낮은 곳"이야. 두 기준을 섞어 말하지 마.',
   '결과에 targetCheck가 있으면, 추천 후보가 처음 찾은 목표 지역을 실제로 해결하는지를 답변 결론에 반드시 쉬운 말로 밝혀. status가 not_solved면 "추천 후보로는 목표 지역 자체는 해결되지 않고 주변 주민만 혜택을 받는다"는 점과 그 이유를 가장 중요한 결론으로 먼저 말해.',
   '여러 단계를 이어서 처리할 때(격자 찾기 → 진단 → 부지 추천)는 앞 단계에서 받은 격자 번호를 그대로 다음 도구의 gridId로 넘겨. 주소 문자열로 다시 검색하지 마.',
+  '너는 지도를 직접 조작할 수 있어. 사용자가 방금 추천한 후보를 지도·개선안 비교에서 보여달라고 하면 반드시 show_candidates_on_map 도구를 호출해. "지도를 조작할 수 없다"고 말하지 마.',
+  '후보를 추천하면 지도의 개선안 비교 탭에 후보 두 곳과 새로 혜택받는 격자가 자동으로 표시돼. 답변 마지막에 "지도의 개선안 비교 탭에서 후보 위치와 혜택 범위를 확인할 수 있어요."를 한 줄 덧붙여.',
   '결과에 excludedCandidate가 있으면 "수혜 인구는 더 크지만 부지 제약으로 제외된 곳"으로 따로 소개해. 수혜 인구(후보1보다 몇 명 많은지 포함), 주요 격자, 부지의 미충족 항목(siteIssues)을 밝히고, 그래서 후보1·2를 추천한다는 비교 근거로 써. 이 필지를 추천 후보처럼 말하지 마.',
   '결과에 startNote가 있으면, 어느 지점을 기준으로 검토했는지 답변 맨 앞에 한 문장으로 먼저 밝혀.',
   '그다음 comparison을 근거로 두 후보를 비교해. findings에 있는 내용(수혜 인구가 큰 후보의 부지 제약, 두 후보의 수혜 주민 중복)은 수치와 함께 빠짐없이 밝혀.',
@@ -850,7 +906,8 @@ const AGENT_TOOL_STATUS = {
   diagnose_grid: '15분 생활권 진단 중',
   time_to_nearest: '가장 가까운 시설까지 경로 계산 중',
   category_weakness: '분야별 부족도 집계 중',
-  compare_candidates: '후보 부지 찾는 중',
+  show_candidates_on_map: '지도에 후보 표시 중',
+  compare_candidates: '후보 부지 찾는 중',  // 끝나면 개선안 비교 탭에 표시
   compare_scenario: '두 후보 시나리오 비교 중',
 };
 
@@ -962,6 +1019,7 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
   let turnModel = null;
   const MAX_STEPS = 6;
   let forceTools = false;
+  const calledTools = new Set(); // 이번 질문에서 실제로 부른 도구
   // 이전 질문들에서 받은 도구 결과가 대화 기록에 있으면, 그걸 근거로 한 후속 답변(예: "나머지 격자도 보여줘")은 허용
   const hadToolResults = agentHistory.slice(0, -1).some(c => (c.parts || []).some(part => part.functionResponse));
   while (guard++ < MAX_STEPS) {
@@ -975,7 +1033,11 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
     if (!functionCalls.length) {
       // 근거 보장: 이번 질문에서 도구를 한 번도 안 썼고, 이전 대화에도 도구 결과가 없는데 숫자가 든 답이면
       // 지어낸 답일 수 있으므로 버리고 '도구 사용 강제' 모드로 한 번 더 요청한다.
-      const draft = (content.parts || []).filter(part => typeof part.text === 'string' && !part.thought).map(part => part.text).join('');
+      let draft = (content.parts || []).filter(part => typeof part.text === 'string' && !part.thought).map(part => part.text).join('');
+      // 사용자가 직접 쓴 숫자를 되풀이한 것은 '지어낸 수치'로 보지 않는다
+      const lastUser = [...agentHistory].reverse().find(c => c.role === 'user' && (c.parts || []).some(part => typeof part.text === 'string'));
+      const userText = lastUser?.parts.map(part => part.text || '').join(' ') ?? '';
+      for (const num of userText.match(/\d+/g) ?? []) draft = draft.split(num).join('');
       if (!usedTool && !hadToolResults && /\d/.test(draft) && !forceTools && !last) {
         console.info('[agent] 도구 없이 숫자가 든 답 → 버리고 도구 사용 강제로 다시 요청');
         forceTools = true;
@@ -993,6 +1055,7 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
     for (const part of functionCalls) {
       const { name, args } = part.functionCall;
       const fn = window.GwanakAgent.tools[name];
+      calledTools.add(name);
       onStatus?.(AGENT_TOOL_STATUS[name] ?? '데이터 분석 중');
       let result;
       try {
@@ -1009,11 +1072,35 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
     agentHistory.push({ role: 'user', parts: responseParts });
     usedTool = true;
   }
-  const text = (content?.parts || [])
+  let text = (content?.parts || [])
     .filter(part => typeof part.text === 'string' && !part.thought)
     .map(part => part.text).join('').trim() || '응답을 생성하지 못했어요.';
+  text = agentEnsureMapShown(text, calledTools);
   agentHistory.push({ role: 'model', parts: [{ text }] });
   return text;
+}
+
+// 안전장치: 사용자가 지도에서 보여달라고 했는데 AI가 도구를 안 불렀거나 "지도를 조작할 수 없다"고 답하면,
+// 코드가 직접 마지막 추천 후보를 개선안 비교 탭에 띄우고 잘못된 문장은 지운다.
+const AGENT_DENIAL_PATTERN = /(조작|띄우|띄워|표시|보여|제어)[^.!?\n]{0,20}(수\s*없|못\s*하|못합|기능이\s*없|기능은\s*없|기능이\s*제게\s*없|기능은\s*제게\s*없)/;
+function agentEnsureMapShown(text, calledTools) {
+  if (!agentLastScenario) return text;
+  if (calledTools.has('show_candidates_on_map') || calledTools.has('compare_candidates')) return text;
+  const lastUser = [...agentHistory].reverse().find(c => c.role === 'user' && (c.parts || []).some(part => typeof part.text === 'string'));
+  const userText = lastUser?.parts.map(part => part.text || '').join(' ') ?? '';
+  const wantsShow = /보여|띄워|띄어|표시/.test(userText) && /지도|개선안|위치|후보/.test(userText);
+  const denies = AGENT_DENIAL_PATTERN.test(text);
+  if (!wantsShow && !denies) return text;
+  const result = toolShowCandidatesOnMap();
+  if (!result.ok) return text;
+  console.info('[agent] 안전장치: AI가 지도 표시를 빠뜨려 코드가 직접 개선안 비교 탭에 표시함');
+  // 능력을 부정하거나 사과하는 문장은 지운다
+  const kept = text.split(/(?<=[.!?])\s+|\n+/)
+    .filter(sentence => sentence.trim() && !AGENT_DENIAL_PATTERN.test(sentence) && !/죄송/.test(sentence)
+      && !/탭을\s*직접\s*누르/.test(sentence));
+  const body = kept.join(' ').trim();
+  const note = `개선안 비교 탭에 방금 추천한 ${result.facilityType} 후보 위치와 새로 혜택받는 격자를 표시했어요.`;
+  return body && !/개선안 비교 탭에서 후보 위치와 혜택 범위를 확인할 수 있어요/.test(body) ? body + '\n\n' + note : note;
 }
 
 async function agentAsk(userMessage, { signal, onStatus } = {}) {
@@ -1158,6 +1245,22 @@ function agentHideTyping() {
 function agentSetup() {
   const form = document.getElementById('agentForm');
   const input = document.getElementById('agentInput');
+  // 입력칸 높이를 내용에 맞춰 늘린다 (최대 120px, 넘으면 스크롤)
+  const MAX_INPUT_HEIGHT = 120;
+  function fitInput() {
+    if (!input) return;
+    input.style.height = 'auto';
+    const height = Math.min(input.scrollHeight + 2, MAX_INPUT_HEIGHT);
+    input.style.height = height + 'px';
+    input.style.overflowY = input.scrollHeight + 2 > MAX_INPUT_HEIGHT ? 'auto' : 'hidden';
+  }
+  input?.addEventListener('input', fitInput);
+  // Enter = 전송, Shift+Enter = 줄바꿈 (한글 조합 중 Enter는 무시)
+  input?.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    document.getElementById('agentForm')?.requestSubmit();
+  });
   const panel = document.getElementById('agentPanel');
   const toggle = document.getElementById('agentToggle');
   const closeBtn = document.getElementById('agentClose');
@@ -1209,6 +1312,7 @@ function agentSetup() {
     const text = input.value.trim();
     if (!text) return;
     input.value = '';
+    fitInput();
     running = new AbortController();
     setBusy(true);
     agentRenderMessage('user', text);
