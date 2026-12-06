@@ -1,0 +1,356 @@
+'use strict';
+
+/*
+ * Agentic AI layer for the 관악구 15분 생활권 시뮬레이터.
+ * This file is loaded after app.js and grid-access.js, and reuses their
+ * top-level bindings (state, gridAccess, choices, selectCoverageLocation,
+ * COVERAGE_CATEGORIES, getGridCells, activeRouting, MAX_TIME, ORIGIN_SNAP_M,
+ * routing) directly — classic <script> tags on one page share one lexical
+ * scope for top-level const/let, so no window.* export was needed on the
+ * app.js side for this to work.
+ */
+
+window.GwanakAgent = window.GwanakAgent || {};
+
+function agentActiveModel() {
+  gridAccess ??= window.GridAccess.create(routing, getGridCells(), MAX_TIME, ORIGIN_SNAP_M);
+  return activeRouting();
+}
+
+function agentGridScore(model, cell) {
+  const values = [];
+  for (const category of COVERAGE_CATEGORIES) {
+    const result = gridAccess.coverage(model, category);
+    const row = result.rows.get(cell.grid_id);
+    if (!row || row.kind === 'unknown' || row.kind === 'unlinked') continue;
+    values.push(row.reached / result.services.length);
+  }
+  return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+}
+
+function agentAllGridScores(model) {
+  return getGridCells().filter(cell => cell.population > 0)
+    .map(cell => ({ cell, score: agentGridScore(model, cell) }));
+}
+
+// ① 장소 검색 — 이름/주소로 찾아 해당 거주 격자로 이동하고 레이더 진단을 반환한다.
+function toolSearchPlace({ query }) {
+  if (!query) return { ok: false, message: '검색어가 없어요.' };
+  const matches = choices(query, 'coverageSearch');
+  if (!matches.length) return { ok: false, message: `"${query}"에 해당하는 장소를 찾지 못했어요.` };
+  const place = matches[0];
+  selectCoverageLocation(place);
+  const cell = state.coverageLocation?.cells?.[0];
+  if (!cell) return { ok: false, message: `"${place.name}"은 찾았지만 거주 인구가 있는 격자를 확인하지 못했어요.` };
+  const model = agentActiveModel();
+  const axes = COVERAGE_CATEGORIES.map(category => {
+    const result = gridAccess.coverage(model, category);
+    const row = result.rows.get(cell.grid_id);
+    return {
+      label: category.label,
+      reached: row?.reached ?? 0,
+      total: result.services.length,
+      kind: row?.kind ?? 'unknown',
+    };
+  });
+  return {
+    ok: true,
+    place: place.name,
+    gridId: cell.grid_id,
+    population: cell.population,
+    axes,
+  };
+}
+
+// ④ 우선순위 — 점수가 가장 낮은(개선이 시급한) 격자를 인구와 함께 반환한다.
+function toolTopPriorityGrids({ limit = 5 } = {}) {
+  const model = agentActiveModel();
+  const scored = agentAllGridScores(model).filter(row => row.score !== null);
+  scored.sort((a, b) => a.score - b.score || b.cell.population - a.cell.population);
+  return scored.slice(0, Math.max(1, Math.min(limit, 20))).map(row => ({
+    gridId: row.cell.grid_id,
+    population: row.cell.population,
+    scorePercent: Math.round(row.score * 100),
+  }));
+}
+
+// ⑧ 형평성 — 인구는 많은데 점수는 낮은 격자를 인구순으로 반환한다.
+function toolEquityGrids({ minPopulation = 300, maxScore = 50, limit = 5 } = {}) {
+  const model = agentActiveModel();
+  const scored = agentAllGridScores(model).filter(row =>
+    row.score !== null && row.cell.population >= minPopulation && row.score * 100 <= maxScore);
+  scored.sort((a, b) => b.cell.population - a.cell.population);
+  return scored.slice(0, Math.max(1, Math.min(limit, 20))).map(row => ({
+    gridId: row.cell.grid_id,
+    population: row.cell.population,
+    scorePercent: Math.round(row.score * 100),
+  }));
+}
+
+// ⑤ 원인 진단 — 장소명 또는 격자 ID로 왜 점수가 낮은지, 어떤 분야가 부족하고 가장 가까운 시설까지
+// 얼마나 걸리는지를 반환한다.
+function toolDiagnoseGrid({ query, gridId } = {}) {
+  let targetGridId = gridId;
+  let place;
+  if (!targetGridId) {
+    if (!query) return { ok: false, message: '격자 ID나 장소명을 알려주세요.' };
+    const matches = choices(query, 'coverageSearch');
+    if (!matches.length) return { ok: false, message: `"${query}"에 해당하는 장소를 찾지 못했어요.` };
+    place = matches[0];
+    selectCoverageLocation(place);
+    const cell = state.coverageLocation?.cells?.[0];
+    if (!cell) return { ok: false, message: `"${place.name}"은 찾았지만 거주 인구가 있는 격자를 확인하지 못했어요.` };
+    targetGridId = cell.grid_id;
+  }
+  const model = agentActiveModel();
+  const { gaps, unresolved } = gridAccess.diagnose(model, targetGridId, COVERAGE_CATEGORIES, null);
+  if (!gaps.length) {
+    return {
+      ok: true,
+      gridId: targetGridId,
+      place: place?.name ?? null,
+      message: unresolved
+        ? '일부 시설 유형은 도로망에 연결된 수록 출입구가 없어 도달 여부를 확인하기 어려워요.'
+        : '이 격자는 대표 서비스 전 분야에 15분 안에 도달할 수 있어요.',
+      gaps: [],
+    };
+  }
+  return {
+    ok: true,
+    gridId: targetGridId,
+    place: place?.name ?? null,
+    gaps: gaps.map(gap => ({
+      label: gap.label,
+      facilityName: gap.facilityName ?? null,
+      seconds: gap.seconds,
+      overByMinutes: gap.seconds != null ? Math.round((gap.seconds - MAX_TIME) / 60) : null,
+      distanceMeters: gap.distance != null ? Math.round(gap.distance) : null,
+      detour: gap.detour ?? false,
+    })),
+  };
+}
+
+// ② 거리/시간 질의 — 특정 장소에서 지정한 시설 유형까지 가장 가까운 시설의 실제 이동 시간을
+// 15분 기준과 무관하게 계산한다 (diagnose_grid의 탐색 로직을 15분 제한 없이 일반화한 버전).
+function toolTimeToNearest({ query, gridId, type } = {}) {
+  if (!type) return { ok: false, message: '찾을 시설 유형(예: 병원, 도서관)을 알려주세요.' };
+  let targetGridId = gridId;
+  let place;
+  if (!targetGridId) {
+    if (!query) return { ok: false, message: '출발지(장소명 또는 격자 ID)를 알려주세요.' };
+    const matches = choices(query, 'coverageSearch');
+    if (!matches.length) return { ok: false, message: `"${query}"에 해당하는 장소를 찾지 못했어요.` };
+    place = matches[0];
+    selectCoverageLocation(place);
+    const cell = state.coverageLocation?.cells?.[0];
+    if (!cell) return { ok: false, message: `"${place.name}"은 찾았지만 거주 인구가 있는 격자를 확인하지 못했어요.` };
+    targetGridId = cell.grid_id;
+  }
+  const model = agentActiveModel();
+  const origin = gridAccess.originFor(model, targetGridId);
+  if (!origin) return { ok: false, message: '해당 격자의 출발 지점을 도로망에서 찾지 못했어요.' };
+
+  let matchedTypes = null;
+  let matchedLabel = null;
+  outer: for (const category of COVERAGE_CATEGORIES) {
+    for (const [label, types] of category.services) {
+      if (label.includes(type) || type.includes(label)) {
+        matchedTypes = types;
+        matchedLabel = label;
+        break outer;
+      }
+    }
+  }
+  if (!matchedTypes) return { ok: false, message: `"${type}"에 해당하는 시설 유형을 찾지 못했어요.` };
+
+  const { network, access, speed, walkingSpeed } = model;
+  const search = routing.explore(network, origin, speed, Infinity, walkingSpeed);
+  let best;
+  for (const [facility, entrances] of access) {
+    if (!matchedTypes.includes(facility.type)) continue;
+    for (const entrance of entrances) {
+      const arrival = routing.arrive(network, search, entrance);
+      if (Number.isFinite(arrival.seconds) && (!best || arrival.seconds < best.seconds)) {
+        best = { ...arrival, entrance, facilityName: facility.name };
+      }
+    }
+  }
+  if (!best) {
+    return {
+      ok: true, gridId: targetGridId, place: place?.name ?? null, label: matchedLabel,
+      message: `"${matchedLabel}" 유형의 도달 가능한 시설을 찾지 못했어요.`,
+    };
+  }
+  return {
+    ok: true,
+    gridId: targetGridId,
+    place: place?.name ?? null,
+    label: matchedLabel,
+    facilityName: best.facilityName,
+    seconds: Math.round(best.seconds),
+    minutes: Math.round(best.seconds / 60),
+    distanceMeters: Math.round(best.distance),
+    within15min: best.seconds <= MAX_TIME,
+  };
+}
+
+window.GwanakAgent.tools = {
+  search_place: toolSearchPlace,
+  top_priority_grids: toolTopPriorityGrids,
+  equity_grids: toolEquityGrids,
+  diagnose_grid: toolDiagnoseGrid,
+  time_to_nearest: toolTimeToNearest,
+};
+
+const AGENT_TOOL_SCHEMAS = [
+  {
+    type: 'function',
+    function: {
+      name: 'search_place',
+      description: '아파트 단지명, 시설명, 또는 주소로 장소를 검색해 해당 거주 격자로 지도를 이동하고 15분 생활권 레이더 진단을 반환한다.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string', description: '검색할 장소명, 시설명 또는 주소' } },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'top_priority_grids',
+      description: '관악구 전체 거주 격자 중 15분 생활권 점수가 가장 낮은(개선이 시급한) 격자를 인구와 함께 순서대로 반환한다.',
+      parameters: {
+        type: 'object',
+        properties: { limit: { type: 'integer', description: '반환할 격자 개수 (기본 5, 최대 20)' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'equity_grids',
+      description: '인구가 일정 수 이상이면서 15분 생활권 점수가 낮은, 즉 혜택을 못 받는 인구가 몰린 격자를 인구순으로 반환한다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          minPopulation: { type: 'integer', description: '최소 인구 기준 (기본 300)' },
+          maxScore: { type: 'integer', description: '최대 점수(%) 기준 (기본 50)' },
+          limit: { type: 'integer', description: '반환할 격자 개수 (기본 5, 최대 20)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'diagnose_grid',
+      description: '특정 장소(아파트 단지명·시설명·주소)나 격자 ID를 기준으로 15분 내 도달하지 못하는 분야와 그 이유(가장 가까운 시설명, 거리, 초과 시간)를 진단한다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '진단할 장소명, 시설명 또는 주소 (gridId를 모를 때 사용)' },
+          gridId: { type: 'string', description: '이미 알고 있는 격자 ID (예: 다사513436)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'time_to_nearest',
+      description: '특정 장소(출발지)에서 지정한 시설 유형(예: 병원, 도서관, 어린이집)까지 가장 가까운 시설의 실제 이동 시간과 거리를 반환한다. 15분 이내 여부와 무관하게 항상 가장 가까운 시설을 찾는다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '출발지 장소명, 시설명 또는 주소 (gridId를 모를 때 사용)' },
+          gridId: { type: 'string', description: '이미 알고 있는 출발 격자 ID' },
+          type: { type: 'string', description: '찾을 시설 유형 (예: 병원, 의원, 약국, 도서관, 어린이집, 공원)' },
+        },
+        required: ['type'],
+      },
+    },
+  },
+];
+
+const AGENT_SYSTEM_PROMPT = '너는 관악구 15분 생활권 시뮬레이터의 분석 비서야. '
+  + '주어진 도구만 사용해서 실제 데이터에 기반해 한국어로 간결하게 답해. 도구가 반환하지 않은 내용은 지어내지 마.';
+
+async function agentCallModel(config, messages) {
+  const res = await fetch(config.baseURL.replace(/\/$/, '') + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.apiKey },
+    body: JSON.stringify({ model: config.model, messages, tools: AGENT_TOOL_SCHEMAS, tool_choice: 'auto' }),
+  });
+  if (!res.ok) throw new Error('에이전트 API 호출 실패 (' + res.status + ')');
+  const data = await res.json();
+  return data.choices[0].message;
+}
+
+const agentHistory = [];
+
+async function agentAsk(userMessage) {
+  const config = window.GWANAK_AGENT_CONFIG;
+  if (!config?.apiKey) {
+    return '에이전트 API 키가 설정되지 않았어요. dist/agent-config.js 파일에 발급받은 키를 넣어주세요 (agent-config.example.js 참고).';
+  }
+  agentHistory.push({ role: 'user', content: userMessage });
+  const messages = [{ role: 'system', content: AGENT_SYSTEM_PROMPT }, ...agentHistory];
+  let reply;
+  let guard = 0;
+  while (guard++ < 5) {
+    reply = await agentCallModel(config, messages);
+    if (!reply.tool_calls?.length) break;
+    messages.push({ role: 'assistant', content: reply.content ?? null, tool_calls: reply.tool_calls });
+    for (const call of reply.tool_calls) {
+      const fn = window.GwanakAgent.tools[call.function.name];
+      let result;
+      try {
+        const args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
+        result = fn ? fn(args) : { ok: false, message: '알 수 없는 도구예요: ' + call.function.name };
+      } catch (err) {
+        result = { ok: false, message: '도구 호출 중 오류: ' + err.message };
+      }
+      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
+    }
+  }
+  const text = reply?.content ?? '응답을 생성하지 못했어요.';
+  agentHistory.push({ role: 'assistant', content: text });
+  if (agentHistory.length > 20) agentHistory.splice(0, agentHistory.length - 20);
+  return text;
+}
+
+function agentRenderMessage(role, text) {
+  const log = document.getElementById('agentLog');
+  if (!log) return;
+  const item = document.createElement('div');
+  item.className = 'agent-message agent-message--' + role;
+  item.textContent = text;
+  log.append(item);
+  log.scrollTop = log.scrollHeight;
+}
+
+function agentSetup() {
+  const form = document.getElementById('agentForm');
+  const input = document.getElementById('agentInput');
+  if (!form || !input) return;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    input.disabled = true;
+    agentRenderMessage('user', text);
+    try {
+      const reply = await agentAsk(text);
+      agentRenderMessage('assistant', reply);
+    } catch (err) {
+      agentRenderMessage('assistant', '오류가 발생했어요: ' + err.message);
+    } finally {
+      input.disabled = false;
+      input.focus();
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', agentSetup);
