@@ -30,6 +30,13 @@
       && parcel.zones.some(zone => /주거|상업|준공업/.test(zone));
   }
 
+  // '아깝게 탈락한' 필지: 주택이 들어서 있지 않고, 면적이 최소 기준의 70% 이상인 필지.
+  // (도로·하천·개발제한구역 등은 후보 점 자료에서 이미 빠져 있다)
+  const NEAR_MISS_AREA_RATIO = 0.7;
+  function nearMissParcel(parcel, uses, minArea) {
+    return !uses.some(use => /공동주택|단독주택/.test(use)) && parcel.areaM2 >= minArea * NEAR_MISS_AREA_RATIO;
+  }
+
   function rankOrder(a, b) {
     return b.local - a.local || b.district - a.district
       || (b.walk?.trips ?? -1) - (a.walk?.trips ?? -1)
@@ -37,7 +44,7 @@
   }
 
   async function recommend({ routing, gridAccess, baseline, start, points, parcels, buildingUses,
-    nearbyWalk, matchesParcel, type, group, limit, gateDistance, signal }) {
+    nearbyWalk, matchesParcel, type, group, limit, gateDistance, signal, onProgress, includeConstrained = false }) {
     const { network, speed, walkingSpeed, origins, rows } = baseline;
     const search = routing.explore(network, start, speed, limit, walkingSpeed);
     const reviewRows = rows.filter(({ cell }, i) => cell.population > 0 && origins[i]
@@ -55,31 +62,41 @@
     const west = Math.min(...longitudes), east = Math.max(...longitudes);
     const maxDistance = Math.max(speed / (network.minTimeFactor ?? 1), walkingSpeed) * limit + 100;
     const ranking = [];
+    const constrained = []; // 부지 기준은 못 맞췄지만 '아깝게 탈락한' 필지 (includeConstrained일 때만)
     let checked = 0;
+    let constrainedChecked = 0;
     let deadline = performance.now() + 25;
     for (const [pnu, lat, lng] of points) {
       if (performance.now() >= deadline) {
         await new Promise(resolve => setTimeout(resolve, 0));
         deadline = performance.now() + 25;
+        onProgress?.(checked);
       }
       signal?.throwIfAborted();
       const parcel = parcels.get(pnu);
       const uses = buildingUses[pnu] ?? [];
-      if (!parcel || !fitsParcel(parcel, uses, minArea, type)) continue;
+      if (!parcel) continue;
+      const fits = fitsParcel(parcel, uses, minArea, type);
+      if (!fits && !(includeConstrained && nearMissParcel(parcel, uses, minArea))) continue;
       const point = [lat, lng];
       const near = [Math.max(south, Math.min(north, lat)), Math.max(west, Math.min(east, lng))];
       if (routing.meters(point, near) > maxDistance) continue;
       const entrance = routing.snap(network, point, gateDistance);
       if (!entrance) continue;
-      checked++;
+      if (fits) checked++;
+      else constrainedChecked++;
       const { benefit, highlighted } = gridAccess.addFacility(baseline, entrance);
       const localGrids = highlighted.map(({ cell }) => cell).filter(cell => localIds.has(cell.grid_id));
+      const localDetail = highlighted.filter(({ cell }) => localIds.has(cell.grid_id))
+        .map(({ cell, before, after }) => ({
+          gridId: cell.grid_id, population: cell.population, point: cell.point, beforeSeconds: before, afterSeconds: after,
+        }));
       const local = localGrids.reduce((sum, cell) => sum + cell.population, 0);
       if (!local) continue;
       const walk = nearbyWalk(point)?.reduce((best, link) => (
         !best || link.trips > best.trips || (link.trips === best.trips && link.distanceM < best.distanceM) ? link : best
       ), null);
-      ranking.push({ pnu, name: parcel.address, point, local, district: benefit.newlyCovered, walk: walk ?? null, localGrids });
+      (fits ? ranking : constrained).push({ pnu, name: parcel.address, point, local, district: benefit.newlyCovered, walk: walk ?? null, localGrids, localDetail });
     }
     ranking.sort(rankOrder);
     const first = ranking.find(matchesParcel);
@@ -105,8 +122,16 @@
         recommendations.push(second);
       }
     }
+    // 추천 1순위보다 수혜 인구가 큰데 부지 기준 때문에 빠진 필지 중 가장 큰 곳
+    constrained.sort(rankOrder);
+    const bestConstrained = includeConstrained
+      ? constrained.find(candidate => (!first || candidate.local > first.local) && matchesParcel(candidate)) ?? null
+      : null;
+    const strip = ({ localGrids, localDetail, ...candidate }) => ({ ...candidate, grids: localDetail });
     return {
-      recommendations: recommendations.map(({ localGrids, ...candidate }) => candidate),
+      constrained: bestConstrained ? strip(bestConstrained) : null,
+      constrainedChecked,
+      recommendations: recommendations.map(strip),
       regionalPopulation, reviewPopulation, minArea, checked, preferredSeparationM: PREFERRED_SEPARATION_M,
     };
   }
