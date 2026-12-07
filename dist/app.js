@@ -578,7 +578,10 @@ function wholeDistrict() {
 }
 
 const facilities = [...data.facilities, ...data.bicycle.facilities];
-const searchPlaces = [];
+const subwayEntrances = (window.GWANAK_SUBWAY?.entrances ?? []).map(([station, exit, point]) => ({
+  name: station + ' ' + exit + '번 출구', station, point, address: '', caption: '지하철 출입구',
+}));
+const searchPlaces = [...subwayEntrances];
 for (const facility of facilities) {
   const { name, point, address } = facility;
   const caption = facilityServiceLabel(facility);
@@ -607,7 +610,9 @@ for (const entry of window.GWANAK_SEARCH_PLACES ?? []) {
   const caption = [entry.kind, entry.address].filter(Boolean).join(' · ');
   searchPlaces.push({ ...entry, aliases: [...aliases], caption, searchPlace: true });
 }
-searchPlaces.unshift({ name: '신림역 4번 출구', point: data.start, address: '', caption: '지하철 출입구' });
+if (!subwayEntrances.some(place => place.name === '신림역 4번 출구')) {
+  searchPlaces.unshift({ name: '신림역 4번 출구', point: data.start, address: '', caption: '지하철 출입구' });
+}
 
 function normalize(value) {
   return String(value || '').normalize('NFC').toLowerCase().replace(/[\s·.,()-]/g, '');
@@ -627,9 +632,9 @@ const scenario = {
   origin: null, one: null, two: null, type: DEFAULT_SCENARIO_TYPE, target: 'one', effect: 'both',
 };
 
-function activeRouting() {
-  const profile = profiles[state.transport];
-  const bicycle = state.transport === 'bicycle';
+function activeRouting(transport = state.transport) {
+  const profile = profiles[transport];
+  const bicycle = transport === 'bicycle';
   const bounds = bicycle ? bicycleBounds : walkingBounds;
   const model = state.avoidStairs ? (profile.withoutStairs ??= {}) : profile;
   const network = model.network ??= routing.makeNetwork(profile.data.nodes, profile.data.edges, {
@@ -641,7 +646,7 @@ function activeRouting() {
   const speed = bicycle ? state.speeds.bicycle / 3.6 : state.speeds.foot;
   const walkingApproaches = state.avoidStairs ? stairFreeGridApproaches : walkGridApproaches;
   const residentialApproaches = bicycle ? bicycleGridApproaches : walkingApproaches;
-  return { profile, network, access, bounds, speed, residentialApproaches,
+  return { transport, profile, network, access, bounds, speed, residentialApproaches,
     walkingSpeed: bicycle ? Math.min(state.speeds.foot, speed) : speed };
 }
 function howLong(seconds) {
@@ -696,8 +701,8 @@ function timeTo(network, search, entrances) {
   return best;
 }
 
-function searchedPlaceOrigin(network, place) {
-  const mode = state.transport === 'bicycle' ? 'bicycle' : state.avoidStairs ? 'stairs' : 'foot';
+function searchedPlaceOrigin(network, place, transport) {
+  const mode = transport === 'bicycle' ? 'bicycle' : state.avoidStairs ? 'stairs' : 'foot';
   const entries = place.entrances?.[mode] ?? [];
   const housing = place.kind === '아파트 단지' || place.kind === '공동주택';
   const points = !entries.length && !housing && place.osm?.startsWith('node/') ? [place.point] : entries;
@@ -715,9 +720,9 @@ function searchedPlaceOrigin(network, place) {
   return nearest;
 }
 
-function startFor(network, access, place) {
-  if (place.searchPlace) return searchedPlaceOrigin(network, place);
-  if (place.entrance) return routing.snap(network, place.point, GATE_SNAP_M);
+function startFor(network, access, place, transport = state.transport) {
+  if (place.searchPlace) return searchedPlaceOrigin(network, place, transport);
+  if (place.entrance || place.station) return routing.snap(network, place.point, GATE_SNAP_M);
   if (place.facility?.accessRecords) return access.get(place.facility)?.[0];
   return routing.snap(network, place.point, ORIGIN_SNAP_M);
 }
@@ -1208,7 +1213,7 @@ function focusCoverageLocation() {
   map.fitBounds(bounds.pad(.18), { animate: false, maxZoom: 17 });
 }
 
-function selectCoverageLocation(place) {
+function coverageCellsFor(place) {
   let cells;
   const osm = place.osm ?? place.facility?.id?.match(/^osm-(way|relation)-(\d+)$/)?.slice(1).join('/');
   const ids = !place.entrance && window.GWANAK_PLACE_GRIDS?.[osm];
@@ -1219,9 +1224,14 @@ function selectCoverageLocation(place) {
     const cell = gridAt(L.latLng(place.point), () => true);
     cells = cell?.population > 0 ? [cell] : [];
   }
+  return { cells, hasFootprint: Boolean(ids) };
+}
+
+function selectCoverageLocation(place) {
+  const { cells, hasFootprint } = coverageCellsFor(place);
   setPlaceInput('coverageSearch', place);
   byId('coverageSearchError').hidden = true;
-  state.coverageLocation = { place, cells, hasFootprint: Boolean(ids) };
+  state.coverageLocation = { place, cells, hasFootprint };
   state.coverageGrid = cells[0]?.grid_id ?? null;
   updateCoverageSearchResult();
   setMode('coverage');
@@ -1609,6 +1619,11 @@ function renderScenario(fit = false) {
   list.replaceChildren();
   byId('scenarioClear').hidden = !scenario.one && !scenario.two;
   if (!scenario.origin && !scenario.one && !scenario.two) {
+    scenarioEffects = new Map();
+    renderScenarioEffects();
+    renderCandidateComparison(new Map());
+    byId('populationImpact').replaceChildren();
+    byId('populationImpactNote').textContent = '';
     byId('currentStart').textContent = '출발지 선택';
     list.append(textNode('li', '출발지를 먼저 검색하거나 지도를 클릭해 주세요.', 'scenario-empty'));
     return;
@@ -1727,13 +1742,13 @@ function setMode(mode) {
   renderMode();
 }
 
-function choices(query, field) {
+function choices(query, field, bounds = state.transport === 'foot' ? walkingBounds : null) {
   const key = normalize(query);
   const localKey = key.replace(/^(?:서울(?:특별시)?)?관악구(?=.)/, '');
   if (!key) return [];
   const exact = [], starts = [], others = [];
   for (const entry of searchPlaces) {
-    if (state.transport === 'foot' && !walkingBounds.contains(entry.point)) continue;
+    if (bounds && !bounds.contains(entry.point)) continue;
     if (entry.nameKey === key || entry.addressKey === key || entry.aliasKeys.includes(key)
         || (entry.addressKey && entry.addressKey === localKey)) exact.push(entry);
     else if (entry.nameKey.startsWith(key) || entry.aliasKeys.some(alias => alias.startsWith(key))) starts.push(entry);
