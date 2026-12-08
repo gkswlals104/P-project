@@ -718,10 +718,138 @@ function agentConversationPrompt() {
 function agentApartmentListRequest(text) {
   if (!/아파트|공동주택/.test(text) || !/부족|사각지대|취약|접근성이?\s*낮|불편|접근.{0,8}어려/.test(text) ||
       !/알려|찾아|보여|목록|뽑아|골라|추천|말[해래]/.test(text) || /후보지|신설|건립|부지/.test(text)) return null;
-  const count = /(?<!\d)(\d{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:곳|군데|개|단지)/.exec(text)?.[1];
+  const count = agentRequestedCount(text);
   if (!count && !/목록|단지들/.test(text)) return null;
-  const spokenCounts = ['한', ...AGENT_ORDINALS.slice(1)];
-  return { limit: count ? Number(count) || spokenCounts.indexOf(count) + 1 : 5 };
+  return { limit: count ?? 5 };
+}
+
+function agentRequestedCount(text) {
+  const count = /(?<!\d)(\d{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:곳|군데|개|단지)/.exec(text)?.[1];
+  return count ? Number(count) || ['한', ...AGENT_ORDINALS.slice(1)].indexOf(count) + 1 : undefined;
+}
+
+
+const agentPlaceTypes = new Map();
+const agentPlaceDongs = new Map();
+for (const place of searchPlaces) {
+  if (place.kind === '도로명주소') {
+    const dong = place.aliases.find(alias => /^(?:봉천|신림|남현)동\s/.test(alias))?.split(/\s/)[0];
+    if (dong) agentPlaceDongs.set(place.addressKey, dong);
+  }
+  const labels = [place.kind, place.facility?.type, place.facility && facilityServiceLabel(place.facility)];
+  if (place.station) labels.push('지하철역', '지하철 출입구');
+  if (place.kind === '교통시설' && place.aliases.some(alias => /정류장$/.test(alias))) labels.push('버스정류장');
+  for (const label of new Set(labels.filter(Boolean))) {
+    const key = normalize(label);
+    if (!agentPlaceTypes.has(key)) agentPlaceTypes.set(key, { label, places: [] });
+    agentPlaceTypes.get(key).places.push(place);
+  }
+}
+
+function agentPlaceType(type) {
+  const key = normalize(type);
+  const aliases = {
+    아파트: '아파트단지', 병원: normalize(HOSPITAL_CARE_LABEL), 어린이집: '보육시설',
+    정류장: '버스정류장', 지하철: '지하철역', 전철역: '지하철역', 역: '지하철역',
+    경찰서: '경찰시설', 치안센터: '경찰시설', 가게: '상점', 커피숍: '카페',
+  };
+  return agentPlaceTypes.get(aliases[key] ?? key);
+}
+
+function agentPlaceDirectoryRequest(text) {
+  const words = agentQuestionSubject(text).replace(/[?!.]+$/, '').trim();
+  if (/사각지대|부족|취약|접근성|진단|후보|부지|경로|가는\s*길|길찾기|까지|몇\s*분|얼마나\s*걸|지도에\s*(?:표시|찍어)|\d+\s*번\s+격자/.test(words)) return null;
+
+  const lookup = /^(.+?)\s+(?:(?:우리\s*)?(?:시뮬(?:레이터)?|지도)(?:에서|에)\s*)?(?:실제로\s*)?(?:수록되어\s*있|수록됐|등록돼\s*있|등록되어\s*있|검색(?:이)?\s*(?:돼|되|할\s*수\s*있|가능해)|라는\s*(?:곳|장소|시설)(?:이|가)?\s*있)/.exec(words);
+  const named = /^(.*?)라는\s*(?:곳|장소|시설)(?:이|가)?\s*(?:실제로\s*)?있/.exec(words);
+  if (lookup || named) {
+    const subject = (lookup ?? named)[1].trim().replace(/^["“']|["”']$/g, '');
+    const withoutParticle = subject.replace(/[이가은는을를]$/, '');
+    const query = withoutParticle !== subject && choices(withoutParticle, 'placeSearch')
+      .some(place => place.nameKey === normalize(withoutParticle) || place.aliasKeys.includes(normalize(withoutParticle)))
+      && !choices(subject, 'placeSearch').some(place => place.nameKey === normalize(subject) || place.aliasKeys.includes(normalize(subject)))
+      ? withoutParticle : subject;
+    return query ? { query, exact: true } : null;
+  }
+
+  const action = /이름|명칭|목록|명단|어떤|뭐가\s*있|(?:알려|말해|보여|찾아)|(?:들|은|는|이|가)\s*있/;
+  if (!action.test(words) || /출발지|목적지|에서\s|부터|가격|매매|전세|운영|영업|요금|가까운|근처|주변|인근|추천|지어|만들/.test(words)) return null;
+  const area = /^(관악구|남현동|봉천동|신림동)(?:의|에(?:\s*있는)?)?(?=\s|[가-힣])/.exec(words);
+  const subject = words.slice(area?.[0].length ?? 0).trim()
+    .replace(/^(?:어떤|등록된|수록된|검색되는|지도에\s*있는)\s+/, '')
+    .replace(/\s+(?:이름|명칭|목록|명단|뭐가|(?:좀\s*)?(?:알려|말해|보여|찾아)|있(?:어|니)|\d+\s*(?:곳|개|군데)|(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:곳|개|군데)).*$/, '')
+    .trim();
+  const type = agentPlaceType(subject) ? subject
+    : subject.replace(/(?:들(?:은|는|이|가|을|를)?|은|는|이|가|을|를)$/, '');
+  if (agentPlaceType(type) || /^(?:시설|장소)$/.test(type)) return { type, area: area?.[1], limit: agentRequestedCount(words) };
+  return null;
+}
+
+function toolPlaceDirectory({ query, type, area, near, limit = 5, exact = false } = {}) {
+  const key = normalize(query);
+  const localKey = key.replace(/^(?:서울(?:특별시)?)?관악구(?=.)/, '');
+  const field = 'placeSearch';
+  const bounds = state.transport === 'foot' ? walkingBounds : undefined;
+  const category = agentPlaceType(type);
+  const general = ['장소', '시설'].includes(normalize(type));
+  if (area && !['관악구', '남현동', '봉천동', '신림동'].includes(area)) {
+    return { ok: false, message: '해당 지역으로 범위를 좁힐 수 없어요. 지도에 수록된 장소명이나 주소를 알려주세요.' };
+  }
+  if (type && !category && !general) {
+    return { ok: false, message: '그 시설 유형을 지도 검색 자료에서 확인하지 못했어요. 장소명이나 주소로 확인할 수 있어요.' };
+  }
+  if (!key && !category && !general) return { ok: false, message: '찾을 시설 유형이나 장소명을 알려주세요.' };
+
+  const matchName = (place, nameKey, addressKey = nameKey) => place.nameKey === nameKey
+    || place.aliasKeys.includes(nameKey) || place.addressKey === addressKey;
+  const focusKey = normalize(near);
+  const center = focusKey ? choices(near, field).find(place => matchName(place, focusKey)) : null;
+  if (focusKey && !center) return { ok: false, message: '"' + near + '"의 위치를 지도 검색 자료에서 확인하지 못했어요.' };
+
+  const scope = [area, center && center.name + ' 주변', type, key && query].filter(Boolean).join(' · ');
+  const list = category?.places ?? (key ? choices(query, field) : searchPlaces.filter(place => place.facility));
+  const boundary = data.boundary;
+  const polygons = boundary.type === 'MultiPolygon' ? boundary.coordinates : [boundary.coordinates];
+  const perStation = category && category === agentPlaceType('지하철역');
+  const matches = new Map();
+  for (const place of list) {
+    if ((!key && place.entrance) || (bounds && !bounds.contains(place.point))) continue;
+    const full = key && matchName(place, key, localKey);
+    if (key && !full && (exact || ![place.nameKey, place.addressKey, ...place.aliasKeys].some(value => value.includes(key)))) continue;
+    if (area === '관악구' && !polygons.some(polygon => window.CandidateEvidence.covers(polygon, [place.point[1], place.point[0]]))) continue;
+    if (area && area !== '관악구') {
+      const street = place.address?.replace(/^(?:서울(?:특별시)?\s+)?관악구\s+/, '').split(/[,(]/, 1)[0];
+      const addressDong = place.address?.match(/\((봉천동|신림동|남현동)(?=[,)])/)?.[1];
+      if ((addressDong ?? agentPlaceDongs.get(normalize(street))) !== area) continue;
+    }
+
+    const distance = center ? agentMeters(center.point, place.point) : null;
+    if (distance != null && distance > 500) continue;
+    const distinct = perStation && !key ? place.station
+      : place.nameKey + '|' + place.addressKey;
+    if (!matches.has(distinct)) matches.set(distinct, { place, distance });
+  }
+  const count = Math.max(1, Math.min(Math.trunc(Number(limit)) || 5, 20));
+  const rows = [];
+  const ordered = [...matches.values()].sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0));
+  for (const { place, distance } of ordered) {
+    if (!choices(place.name, field).some(entry => entry.name === place.name
+        && entry.point[0] === place.point[0] && entry.point[1] === place.point[1])) continue;
+    rows.push({ name: place.name, address: place.address, distance });
+    if (rows.length === count) break;
+  }
+  return { ok: true, scope, rows, more: matches.size > count, near: Boolean(center) };
+}
+
+function agentPlaceDirectoryReply({ scope, rows, more, near }) {
+  if (!rows.length) return '**' + scope + '**에 해당하는 장소를 현재 지도 검색 자료에서 확인하지 못했어요.';
+  return [
+    '**지도에서 검색할 수 있는 이름** · ' + scope,
+    ...rows.map(({ name, address, distance }) =>
+      ['• **' + name + '**', address, distance != null ? '직선 약 ' + Math.round(distance) + 'm' : ''].filter(Boolean).join(' · ')),
+    near ? '검색한 기준 장소에서 직선 500m 이내의 결과예요.' : '',
+    more ? '검색 결과 중 ' + rows.length + '곳을 보여드렸어요.' : '',
+  ].filter(Boolean).join('\n');
 }
 
 function toolApartmentList({ limit = 5 } = {}) {
@@ -2031,6 +2159,7 @@ async function toolCompareScenario({ point1, point2, type, label1, label2, usePr
 
 window.GwanakAgent.tools = {
   search_place: toolSearchPlace,
+  place_directory: toolPlaceDirectory,
   top_priority_grids: toolTopPriorityGrids,
   equity_grids: toolEquityGrids,
   diagnose_grid: toolDiagnoseGrid,
@@ -2047,6 +2176,24 @@ window.GwanakAgent.tools = {
 };
 
 const AGENT_TOOL_SCHEMAS = [
+  {
+    type: 'function',
+    function: {
+      name: 'place_directory',
+      description: '시뮬레이터 지도에서 검색할 수 있는 장소의 이름과 주소를 반환한다. 시설·상점·공원·아파트·교통시설 등 예시, 목록, 이름 및 수록 여부 조회에 사용한다. 경로·시설 사각지대·후보지 분석용 도구와 구분한다.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '찾는 장소 이름, 상호, 주소. 사용자가 지정한 표현을 유지한다.' },
+          type: { type: 'string', description: '예: 도서관, 공원, 병원, 약국, 카페, 시장, 아파트, 버스정류장, 지하철역.' },
+          area: { type: 'string', enum: ['관악구', '봉천동', '신림동', '남현동'], description: '사용자가 범위를 명시했을 때 지정한다.' },
+          near: { type: 'string', description: '특정 장소 주변을 요청한 경우 그 기준 장소명이나 주소.' },
+          exact: { type: 'boolean', description: '특정 이름이나 주소가 검색되는지 확인할 때 true.' },
+          limit: { type: 'integer', description: '요청한 예시 수. 기본값 5, 최대 20.' },
+        },
+      },
+    },
+  },
   {
     type: 'function',
     function: {
@@ -2271,6 +2418,7 @@ const AGENT_TOOL_SCHEMAS = [
 const AGENT_SYSTEM_PROMPT = [
   '너는 관악구 15분 생활권 시뮬레이터의 분석 비서야. 한국어로 간결하게 답하고, 위치·인구·시설·경로·추천 수치는 도구로 확인해.',
   '관악구 분석과 관계없거나 뜻을 알 수 없는 입력은 무리하게 분석하지 말고 짧게 도움 범위를 안내해.',
+  '검색되는 장소명, 실제 시설 예시나 목록, 등록 여부를 물으면 반드시 place_directory를 호출해. 지도에서 확인된 등록명과 주소만 사용하고, 대화에 나온 이름도 확인 없이 되풀이하지 마. 일반적인 사용법·개념 설명에는 구체적인 장소 이름을 예로 들지 마.',
   '시간과 경로는 현재 지도의 이동수단·속도·계단 설정으로 계산해. 바뀐 화면의 조건은 시스템이 주는 현재 지도 정보를 사용하고 도보로 단정하지 마.',
   '후속 질문에서 새 장소나 시설을 지정하면 그 항목을 바꾸고, 생략된 항목은 직전 관련 답변을 사용해. “거기서”는 직전에 확인한 장소를, “여기서”와 “현재 격자”는 지도 선택을 우선해. “그 N곳”과 “2번”은 최근 답변 번호 목록을 참고하고, 같은 격자에 있는 단지들을 각각 유지해. 애매한 출발지나 목적지를 지어내지 마.',
   '처음 나온 정확한 장소명은 query로, 명시된 격자 번호는 gridId로 넘겨. "지도 1번" 같은 후속 질문은 rank에 번호만 넘긴다. "대표 격자"는 단지 검색의 대표 격자를 뜻한다.',
@@ -2324,7 +2472,7 @@ function agentContentsFor(model, contents) {
   });
 }
 
-async function agentCallModel(config, model, contents, signal, { noTools = false, forceTools = false } = {}) {
+async function agentCallModel(config, model, contents, signal, { noTools = false, forceTools = false, requiredTool } = {}) {
   // Google AI Studio가 발급하는 'AQ.'로 시작하는 신규 키는 OpenAI 호환 엔드포인트(Authorization: Bearer)에서
   // 인증 오류가 나는 경우가 있어, Gemini 네이티브 generateContent 엔드포인트 + x-goog-api-key 헤더를 사용한다.
   const base = config.baseURL.replace(/\/$/, '');
@@ -2338,7 +2486,9 @@ async function agentCallModel(config, model, contents, signal, { noTools = false
       contents: agentContentsFor(model, contents),
       tools: [{ functionDeclarations: AGENT_FUNCTION_DECLARATIONS }],
       ...(noTools ? { toolConfig: { functionCallingConfig: { mode: 'NONE' } } }
-        : forceTools ? { toolConfig: { functionCallingConfig: { mode: 'ANY' } } } : {}),
+        : forceTools ? { toolConfig: { functionCallingConfig: { mode: 'ANY',
+          ...(requiredTool ? { allowedFunctionNames: [requiredTool] } : {}),
+        } } } : {}),
       // 계산은 도구가 모두 하고 모델은 도구 선택·결과 정리만 하므로 생각하기를 최소(LOW)로 둬 응답 속도를 높인다.
       generationConfig: { thinkingConfig: { thinkingLevel: 'LOW' } },
     }),
@@ -2365,6 +2515,7 @@ const AGENT_MODEL_TIMEOUT_MS = null; // Gemini 한 번 응답 제한 시간
 const AGENT_TOOL_TIMEOUT_MS = null;  // 도구(데이터 계산) 한 번 제한 시간
 const AGENT_TOOL_STATUS = {
   search_place: '장소 검색 중',
+  place_directory: '지도에서 검색할 수 있는 장소 확인 중',
   top_priority_grids: '개선이 시급한 격자 찾는 중',
   equity_grids: '혜택이 부족한 인구 밀집 격자 분석 중',
   diagnose_grid: '15분 생활권 진단 중',
@@ -2664,6 +2815,19 @@ function agentReplyFromResults(results) {
     if (name === 'control_screen') answer = agentControlReply(result);
     else if (result.ok === false) answer = result.message;
     else if (rankTools.has(name)) answer = agentRankReply(result, shown);
+    else if (name === 'place_directory') answer = agentPlaceDirectoryReply(result);
+    else if (name === 'search_place' && result.place) {
+      answer = ['**' + result.place + '** · ' + agentGridLabel(result), '거주 인구 ' + people(result.population),
+        ...result.axes.map(axis => '• ' + axis.label + ' · '
+          + (['unknown', 'unlinked'].includes(axis.kind) ? '도달 여부 미확인' : axis.reached + '/' + axis.total + '종 15분 이내')),
+      ].join('\n');
+    }
+    else if (name === 'category_weakness') {
+      answer = ['**분야별 15분 도달 인구 비율** · 대표 서비스 전부 도달 기준',
+        ...result.ranking.map(row => '• ' + row.label + ' · '
+          + (row.reachedPercent == null ? '집계 대상 없음' : row.reachedPercent + '% · ' + people(row.reachedPopulation))),
+      ].join('\n');
+    }
     else if (name === 'subway_access' || result.subway) answer = agentSubwayReply(result);
     else if (name === 'show_subway_on_map') answer = agentSubwayMapReply(result);
     else if (name === 'time_to_nearest') answer = agentNearestReply(result);
@@ -2715,6 +2879,15 @@ function agentExplicitGridRecommendation(text) {
   return { gridId: gridIds[0], type: types[0] };
 }
 
+function agentAsksForPlaceNames(text) {
+  return /(?:이름|명칭|목록|명단).{0,12}(?:알려|보여|찾아|골라|말해|뽑아|추천)|(?:검색|등록|수록)\s*(?:돼|되|가능)|(?:시설|장소|단지|상호|매장|건물|주소|공원|시장|도서관|병원|약국|카페|학교|정류장|역).{0,15}(?:이름|명칭|목록|명단|예시|뭐가\s*있)|어떤.{0,10}(?:시설|장소|가게|공원|도서관|병원|시장).{0,16}(?:있|추천)/.test(text);
+}
+
+function agentAllowsExplanation(text) {
+  return /^(?:안녕(?:하세요|해요)?|고마워(?:요)?|감사합니다)[!.\s]*$/.test(text.trim())
+    || /(?:시뮬레이터|이\s*시뮬|에이전트|지도\s*기능|사각지대|생활권|15\s*분\s*도시|데이터|도로망|격자|점수|수혜|경사|계단|통행량|속도|대중교통|분석|계산).{0,28}(?:뜻|의미|개념|기준|방법|출처|역할|설명|사용법|왜|뭐야|무슨|뭔가요|어떻게)|(?:왜|어떻게|무슨\s*기준|무슨\s*뜻|무슨\s*역할).{0,28}(?:시뮬|사각지대|생활권|격자|점수|수혜|경사|계단|통행량|분석|계산)/.test(text);
+}
+
 async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLabel = '질문 이해 중') {
   let content;
   let guard = 0;
@@ -2724,6 +2897,8 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
   let forceTools = false;
   const results = [];
   const userMessage = agentHistory.at(-1)?.parts?.map(part => part.text ?? '').join(' ') ?? '';
+  const placeQuestion = agentAsksForPlaceNames(userMessage);
+  const allowExplanation = !placeQuestion && agentAllowsExplanation(userMessage);
   const explicitRecommendation = agentExplicitGridRecommendation(userMessage);
   const representativeQuery = agentRepresentativeQuery(userMessage);
   const travel = agentRequestedTravel(userMessage);
@@ -2734,13 +2909,18 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
     const last = guard === MAX_STEPS; // 마지막 단계에서는 도구 없이 지금까지 결과로 답하게 한다
     onStatus?.(usedTool ? '답변 정리 중' : forceTools ? '데이터 다시 확인 중' : firstLabel);
     const called = await agentCallModelWithRetry(config, agentHistory, signal, onStatus,
-      turnModel ? [turnModel] : models, canSwitch, { noTools: last && usedTool, forceTools: forceTools && !last });
+      turnModel ? [turnModel] : models, canSwitch, { noTools: last && usedTool, forceTools: forceTools && !last,
+        requiredTool: placeQuestion ? 'place_directory' : undefined });
     content = called.content;
     turnModel = called.model;
     const functionCalls = (content.parts || []).filter(part => part.functionCall);
     if (!functionCalls.length) {
-      // 근거 보장: 이번 질문에서 도구를 한 번도 안 썼고, 이전 대화에도 도구 결과가 없는데 숫자가 든 답이면
-      // 지어낸 답일 수 있으므로 버리고 '도구 사용 강제' 모드로 한 번 더 요청한다.
+      // Place names need current search results, even when earlier turns used a tool.
+      if (placeQuestion && !usedTool && !forceTools && !last) {
+        forceTools = true;
+        continue;
+      }
+      // 숫자가 있는 설명은 근거를 확인하고, 사용자 질문에서 가져온 수치는 허용한다.
       let draft = (content.parts || []).filter(part => typeof part.text === 'string' && !part.thought).map(part => part.text).join('');
       // 사용자가 직접 쓴 숫자를 되풀이한 것은 '지어낸 수치'로 보지 않는다
       for (const num of userMessage.match(/\d+/g) ?? []) draft = draft.split(num).join('');
@@ -2810,7 +2990,8 @@ async function agentRunTurn(config, signal, onStatus, models, canSwitch, firstLa
   const draft = (content?.parts || [])
     .filter(part => typeof part.text === 'string' && !part.thought)
     .map(part => part.text).join('').trim();
-  const text = agentReplyFromResults(results) ?? (draft || '응답을 생성하지 못했어요.');
+  const text = agentReplyFromResults(results) ?? (allowExplanation && draft ? draft
+    : '현재 지도 자료에서 답을 확인하지 못했어요. 확인할 시설 유형이나 장소명·주소를 알려주세요.');
   const answer = { role: 'model', parts: [{ text }] };
   agentRememberAnswer(answer, results);
   agentHistory.push(answer);
@@ -2927,8 +3108,10 @@ async function agentAskAnalysis(userMessage, { signal, onStatus } = {}) {
   const config = window.GWANAK_AGENT_CONFIG;
   const explicitExit = agentExplicitSubwayExit(userMessage);
   if (explicitExit && !explicitExit.place && /지도|찍어|보여|표시/.test(userMessage)) agentClearSubwayHighlight();
+  const directory = agentPlaceDirectoryRequest(userMessage);
   const direct = explicitExit && !explicitExit.place ? agentUnknownSubwayExit(explicitExit.name)
-    : agentCandidateRequest(userMessage) ?? agentScenarioCoverageReply(userMessage) ?? agentReadOnlyReply(userMessage);
+    : agentCandidateRequest(userMessage) ?? agentScenarioCoverageReply(userMessage) ?? agentReadOnlyReply(userMessage)
+      ?? (directory ? agentReplyFromResults([{ name: 'place_directory', result: toolPlaceDirectory(directory) }]) : null);
   if (direct) {
     agentHistory.push({ role: 'user', parts: [{ text: userMessage }] }, { role: 'model', parts: [{ text: direct }] });
     agentTrimHistory();

@@ -97,7 +97,7 @@
     return { nearbyWalk, compare, setParcels };
   }
 
-  const api = { create };
+  const api = { create, covers };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.CandidateEvidence = api;
 })(globalThis);
