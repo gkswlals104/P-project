@@ -116,6 +116,9 @@ function toolSearchPlace({ query, gridId } = {}) {
   selectCoverageLocation(place);
   const cell = state.coverageLocation?.cells?.[0];
   if (!cell) return { ok: false, message: `"${place.name}"은 찾았지만 거주 인구가 있는 격자를 확인하지 못했어요.` };
+  // 검색 화면은 겹치는 격자에 맞춰 크게 확대하므로, 에이전트 답변에서는 주변 동네까지 보이게 한 단계 넓혀 보여준다
+  const located = state.coverageLocation.cells;
+  agentFitBoundsVisible(L.latLngBounds(located.flatMap(item => [item.bounds.getSouthWest(), item.bounds.getNorthEast()])).pad(.5), 15);
   const model = agentActiveModel();
   const axes = COVERAGE_CATEGORIES.map(category => {
     const result = gridAccess.coverage(model, category);
