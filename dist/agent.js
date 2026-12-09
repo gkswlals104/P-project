@@ -3360,6 +3360,13 @@ function agentSetup() {
     toggle?.setAttribute('aria-expanded', 'false');
   }
 
+  // 사이드바를 열고 닫으면 지도 폭이 바뀌므로 지도를 다시 그린다
+  try {
+    new ResizeObserver(() => map.invalidateSize({ pan: false })).observe(map.getContainer());
+  } catch (err) {
+    console.warn('[agent] 지도 크기 감시 실패', err);
+  }
+
   toggle?.addEventListener('click', () => {
     if (panel?.hidden) openPanel();
     else closePanel();
