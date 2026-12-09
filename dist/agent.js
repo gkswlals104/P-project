@@ -773,19 +773,20 @@ function agentPlaceDirectoryRequest(text) {
   }
 
   const action = /이름|명칭|목록|명단|어떤|뭐가\s*있|(?:알려|말해|보여|찾아)|(?:들|은|는|이|가)\s*있/;
-  if (!action.test(words) || /출발지|목적지|에서\s|부터|가격|매매|전세|운영|영업|요금|가까운|근처|주변|인근|추천|지어|만들/.test(words)) return null;
-  const area = /^(관악구|남현동|봉천동|신림동)(?:의|에(?:\s*있는)?)?(?=\s|[가-힣])/.exec(words);
+  const counting = /몇\s*(?:곳|개|군데|단지)|개수|갯수/.test(words);
+  if ((!action.test(words) && !counting) || /출발지|목적지|에서\s|부터|가격|매매|전세|운영|영업|요금|가까운|근처|주변|인근|추천|지어|만들/.test(words)) return null;
+  const area = /^(관악구|남현동|봉천동|신림동)(?:의|에(?:\s*있는)?|\s*(?:안|내)에?(?:\s*있는)?)?(?=\s|[가-힣])/.exec(words);
   const subject = words.slice(area?.[0].length ?? 0).trim()
     .replace(/^(?:어떤|등록된|수록된|검색되는|지도에\s*있는)\s+/, '')
-    .replace(/\s+(?:이름|명칭|목록|명단|뭐가|(?:좀\s*)?(?:알려|말해|보여|찾아)|있(?:어|니)|\d+\s*(?:곳|개|군데)|(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:곳|개|군데)).*$/, '')
+    .replace(/\s+(?:전부|모두|총|통틀어|몇|이름|명칭|목록|명단|뭐가|(?:좀\s*)?(?:알려|말해|보여|찾아)|있(?:어|니)|\d+\s*(?:곳|개|군데)|(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:곳|개|군데)).*$/, '')
     .trim();
   const type = agentPlaceType(subject) ? subject
     : subject.replace(/(?:들(?:은|는|이|가|을|를)?|은|는|이|가|을|를)$/, '');
-  if (agentPlaceType(type) || /^(?:시설|장소)$/.test(type)) return { type, area: area?.[1], limit: agentRequestedCount(words) };
+  if (agentPlaceType(type) || /^(?:시설|장소)$/.test(type)) return { type, area: area?.[1], limit: agentRequestedCount(words), count: counting };
   return null;
 }
 
-function toolPlaceDirectory({ query, type, area, near, limit = 5, exact = false } = {}) {
+function toolPlaceDirectory({ query, type, area, near, limit = 5, exact = false, count: counting = false } = {}) {
   const key = normalize(query);
   const localKey = key.replace(/^(?:서울(?:특별시)?)?관악구(?=.)/, '');
   const field = 'placeSearch';
@@ -830,25 +831,23 @@ function toolPlaceDirectory({ query, type, area, near, limit = 5, exact = false 
     if (!matches.has(distinct)) matches.set(distinct, { place, distance });
   }
   const count = Math.max(1, Math.min(Math.trunc(Number(limit)) || 5, 20));
-  const rows = [];
+  // 화면에 보여줄 목록은 count개까지, 전체 개수(total)는 검색 가능한 장소를 모두 센다.
   const ordered = [...matches.values()].sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0));
-  for (const { place, distance } of ordered) {
-    if (!choices(place.name, field).some(entry => entry.name === place.name
-        && entry.point[0] === place.point[0] && entry.point[1] === place.point[1])) continue;
-    rows.push({ name: place.name, address: place.address, distance });
-    if (rows.length === count) break;
-  }
-  return { ok: true, scope, rows, more: matches.size > count, near: Boolean(center) };
+  const found = ordered.filter(({ place }) => choices(place.name, field).some(entry => entry.name === place.name
+    && entry.point[0] === place.point[0] && entry.point[1] === place.point[1]));
+  const rows = found.slice(0, count).map(({ place, distance }) => ({ name: place.name, address: place.address, distance }));
+  return { ok: true, scope, rows, total: found.length, more: found.length > count, near: Boolean(center), counting: Boolean(counting) };
 }
 
-function agentPlaceDirectoryReply({ scope, rows, more, near }) {
+function agentPlaceDirectoryReply({ scope, rows, total = rows.length, more, near, counting }) {
   if (!rows.length) return '**' + scope + '**에 해당하는 장소를 현재 지도 검색 자료에서 확인하지 못했어요.';
   return [
-    '**지도에서 검색할 수 있는 이름** · ' + scope,
+    counting ? '**' + scope + '**은(는) 지도 검색 자료 기준 **' + total + '곳**이에요. 관악구 공식 통계와는 다를 수 있어요.' : '',
+    (counting ? '예시' : '**지도에서 검색할 수 있는 이름**') + ' · ' + scope,
     ...rows.map(({ name, address, distance }) =>
       ['• **' + name + '**', address, distance != null ? '직선 약 ' + Math.round(distance) + 'm' : ''].filter(Boolean).join(' · ')),
     near ? '검색한 기준 장소에서 직선 500m 이내의 결과예요.' : '',
-    more ? '검색 결과 중 ' + rows.length + '곳을 보여드렸어요.' : '',
+    more ? '전체 ' + total + '곳 중 ' + rows.length + '곳을 보여드렸어요.' : '',
   ].filter(Boolean).join('\n');
 }
 
@@ -2190,6 +2189,7 @@ const AGENT_TOOL_SCHEMAS = [
           near: { type: 'string', description: '특정 장소 주변을 요청한 경우 그 기준 장소명이나 주소.' },
           exact: { type: 'boolean', description: '특정 이름이나 주소가 검색되는지 확인할 때 true.' },
           limit: { type: 'integer', description: '요청한 예시 수. 기본값 5, 최대 20.' },
+          count: { type: 'boolean', description: '전부 몇 곳인지 개수를 물으면 true. 결과의 total이 전체 개수다.' },
         },
       },
     },
