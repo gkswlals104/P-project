@@ -404,6 +404,7 @@ input[type=search]::placeholder { color: #5b6f78; }
 .share-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 2px 0 8px; }
 .share-actions button { min-height: 32px; padding: 4px 6px; border: 1px solid #c5d4d8; border-radius: 6px; background: #fff; color: var(--navy); font-size: .8rem; font-weight: 700; }
 .share-actions button:hover { border-color: var(--navy); background: var(--surface); }
+.share-actions button.is-saved, .share-actions button.is-saved:hover { border-color: #2e9e5b; background: #e3f6e9; color: #1d7a44; transition: background .2s ease, color .2s ease, border-color .2s ease; }
 .share-status { margin: 0 0 10px; color: var(--navy); }
 
 .agent-grid-badge { display: flex; align-items: center; justify-content: center; }
@@ -421,3 +422,10 @@ input[type=search]::placeholder { color: #5b6f78; }
 .agent-apartment-diagnose:hover { background: #075d54; }
 .agent-subway-badge span { width: 100%; height: 100%; box-sizing: border-box; border-radius: 14px;
   background: #58439b; white-space: pre; text-align: center; line-height: 1.18; }
+/* AI 답변 아래 보고서 저장 버튼 */
+.agent-report-actions { display: flex; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid #e3e9f7; white-space: normal; }
+.agent-report-actions button {
+  flex: 1; min-height: 32px; border: 1px solid #c9d6f2; border-radius: 8px; background: #f4f7ff;
+  color: #1c4fc0; font-size: .8rem; font-weight: 700;
+}
+.agent-report-actions button:hover { background: #e7eeff; border-color: #2f6fed; }

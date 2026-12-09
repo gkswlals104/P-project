@@ -268,8 +268,22 @@ function shareSetup() {
     const snapshot = shareSnapshot();
     if (!snapshot) return shareStatus('먼저 검토할 지역을 정해 주세요.');
     if (!snapshot.one && !snapshot.two) return shareStatus('비교할 후보가 없어요. 후보 추천을 누르거나 지도에서 후보를 찍어 주세요.');
-    shareDownload(shareFilename(snapshot), shareBuildCsv(snapshot, shareEncode(snapshot)));
+    try {
+      shareDownload(shareFilename(snapshot), shareBuildCsv(snapshot, shareEncode(snapshot)));
+    } catch (error) {
+      console.warn('[share] CSV 저장 실패', error);
+      return shareStatus('CSV를 만들지 못했어요. 잠시 후 다시 눌러 주세요.');
+    }
     shareStatus('결과를 CSV로 저장했어요. 분석 조건·데이터 기준·재현 코드가 함께 들어 있어요.');
+    // 저장에 성공하면 3초 동안 버튼을 초록색 '저장 완료'로 바꾼다
+    clearTimeout(exportButton.savedTimer);
+    exportButton.dataset.label ??= exportButton.textContent;
+    exportButton.textContent = '✓ 저장 완료';
+    exportButton.classList.add('is-saved');
+    exportButton.savedTimer = setTimeout(() => {
+      exportButton.classList.remove('is-saved');
+      exportButton.textContent = exportButton.dataset.label;
+    }, 3000);
   });
 
   importButton.addEventListener('click', () => fileInput.click());

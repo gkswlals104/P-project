@@ -2800,6 +2800,7 @@ function agentScreenReply(screen) {
 }
 
 function agentReplyFromResults(results) {
+  try { agentReportTarget = agentReportFromResults(results) ?? agentReportTarget; } catch (err) { agentReportTarget = null; }
   const rankTools = new Set(['top_priority_grids', 'equity_grids']);
   const visual = [...results].reverse().find(({ name, result }) => result?.ok !== false && (rankTools.has(name) || result?.mapShown
     || ['search_place', 'time_to_nearest', 'diagnose_grid', 'show_candidates_on_map'].includes(name)));
@@ -3274,6 +3275,233 @@ function agentFormatText(text) {
     .replace(/^(\s*)[*-]\s+/gm, '$1• ');                       // - 목록 → •
 }
 
+// ---- 진단 보고서 저장 (PDF · Word) ----
+// 격자 목록이나 장소 진단을 답한 말풍선 아래에 저장 버튼을 붙인다. 내용은 도구와 같은 계산으로 다시 만든다.
+let agentReportTarget = null;
+
+function agentReportFromResults(results) {
+  const rankTools = new Set(['top_priority_grids', 'equity_grids']);
+  for (const { name, result } of [...results].reverse()) {
+    if (!result || result.ok === false) continue;
+    if (rankTools.has(name) && result.rows?.length) {
+      const conditions = [
+        result.minPopulation > 1 ? '인구 ' + people(result.minPopulation) + ' 이상' : '',
+        result.maxScore < 100 ? '접근성 점수 ' + result.maxScore + '% 이하' : '',
+        result.order === 'score' ? '접근성 점수가 낮은 순' : '인구가 많은 순',
+      ].filter(Boolean);
+      return { title: '생활시설 접근성이 낮은 거주 격자 ' + result.rows.length + '곳', conditions,
+        grids: result.rows.map(row => ({ rank: row.rank, gridId: row.gridId })) };
+    }
+    if (['search_place', 'diagnose_grid'].includes(name) && result.gridId) {
+      return { title: (result.place ?? '격자 ' + result.gridId) + ' 생활권 진단', conditions: [],
+        grids: [{ rank: null, gridId: result.gridId, place: result.place ?? null }] };
+    }
+  }
+  return null;
+}
+
+function agentReportGrid(gridId) {
+  const cell = getGridCells().find(item => item.grid_id === gridId);
+  if (!cell) return null;
+  const model = agentActiveModel();
+  const axes = COVERAGE_CATEGORIES.map(category => {
+    const result = gridAccess.coverage(model, category);
+    const row = result.rows.get(gridId);
+    const known = Boolean(row) && !['unknown', 'unlinked'].includes(row.kind);
+    return {
+      label: category.label, known, reached: row?.reached ?? 0, total: result.services.length,
+      services: result.services.map(service => {
+        const seconds = row && service.times ? service.times[row.position] : null;
+        return { label: service.label, seconds: Number.isFinite(seconds) ? seconds : null };
+      }),
+    };
+  });
+  const score = agentGridScore(model, cell);
+  return {
+    gridId, population: cell.population, location: agentGridLocation(gridId),
+    score: score == null ? null : Math.round(score * 100), axes,
+    diagnosis: toolDiagnoseGrid({ gridId }, { showOnMap: false }),
+  };
+}
+
+function agentReportRadar(axes) {
+  const cx = 160, cy = 118, r = 78;
+  const point = (i, ratio) => {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / axes.length;
+    return [cx + Math.cos(angle) * r * ratio, cy + Math.sin(angle) * r * ratio];
+  };
+  const ring = ratio => axes.map((_, i) => point(i, ratio).map(v => v.toFixed(1)).join(',')).join(' ');
+  const shape = axes.map((axis, i) => point(i, axis.known ? axis.reached / axis.total : 0).map(v => v.toFixed(1)).join(',')).join(' ');
+  const labels = axes.map((axis, i) => {
+    const [x, y] = point(i, 1.32);
+    const value = axis.known ? axis.reached + '/' + axis.total + '종' : '미확인';
+    return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#1d2433">'
+      + agentReportEscape(axis.label) + '<tspan x="' + x.toFixed(1) + '" dy="13" font-weight="400" fill="#5b6478">' + value + '</tspan></text>';
+  }).join('');
+  return '<svg class="radar" viewBox="0 0 320 250" width="300" height="234" xmlns="http://www.w3.org/2000/svg">'
+    + [1, .66, .33].map(ratio => '<polygon points="' + ring(ratio) + '" fill="none" stroke="#d6dde8" stroke-width="1"/>').join('')
+    + axes.map((_, i) => '<line x1="' + cx + '" y1="' + cy + '" x2="' + point(i, 1)[0].toFixed(1) + '" y2="' + point(i, 1)[1].toFixed(1) + '" stroke="#e3e8f0"/>').join('')
+    + '<polygon points="' + shape + '" fill="rgba(43,122,98,.22)" stroke="#2b7a62" stroke-width="2"/>'
+    + labels + '</svg>';
+}
+
+function agentReportEscape(text) {
+  return String(text ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+function agentBuildReport(target, { word = false } = {}) {
+  const e = agentReportEscape;
+  const travel = agentTravel().label;
+  const created = new Date();
+  const stamp = created.toLocaleString('ko-KR', { dateStyle: 'long', timeStyle: 'short' });
+  const grids = target.grids.map(item => ({ ...item, data: agentReportGrid(item.gridId) })).filter(item => item.data);
+  const heading = item => (item.rank != null ? item.rank + '. ' : '') + (item.place ?? item.data.location ?? '격자 ' + item.gridId);
+  const pageBreak = word ? '<br clear="all" style="page-break-before:always">' : '';
+
+  const summary = grids.length > 1 ? '<h2>요약</h2><table class="grid"><tr><th>순위</th><th>위치</th><th>격자</th><th>거주 인구</th><th>접근성 점수</th></tr>'
+    + grids.map(item => '<tr><td class="c">' + (item.rank ?? '-') + '</td><td>' + e(item.data.location ?? '-') + '</td><td>' + e(item.gridId)
+      + '</td><td class="r">' + e(people(item.data.population)) + '</td><td class="r">' + (item.data.score ?? '-') + (item.data.score != null ? '%' : '') + '</td></tr>').join('')
+    + '</table>' : '';
+
+  const sections = grids.map((item, index) => {
+    const { data } = item;
+    const axisRows = data.axes.map(axis => '<tr><td><b>' + e(axis.label) + '</b></td><td class="c">'
+      + (axis.known ? axis.reached + '/' + axis.total + '종 · ' + Math.round((axis.reached / axis.total) * 100) + '%' : '도달 여부 미확인')
+      + '</td><td>' + axis.services.map(service => e(service.label) + ' '
+        + (service.seconds != null && service.seconds <= MAX_TIME ? '<span class="ok">' + e(gridTime(service.seconds)) + '</span>' : '<span class="ng">15분 초과</span>')).join(' · ')
+      + '</td></tr>').join('');
+    const diagnosis = data.diagnosis;
+    let gaps;
+    if (diagnosis?.message) gaps = '<p>' + e(diagnosis.message) + '</p>';
+    else if (!diagnosis?.gaps?.length) gaps = '<p>15분을 넘는 대표 서비스가 없어요.</p>';
+    else {
+      gaps = '<ol class="gaps">' + diagnosis.gaps.map(gap => {
+        const lines = [];
+        if (gap.facilityName) {
+          lines.push('<b>' + e(gap.facilityName) + '</b>까지 ' + e(agentTravel().transport) + ' ' + e(gap.time)
+            + (gap.overBy ? ' · 15분 기준보다 ' + e(gap.overBy) + ' 초과' : ''));
+        } else lines.push('현재 도로망으로 닿는 수록 시설이 없어요.');
+        if (gap.directDistance && gap.distance) lines.push('직선 ' + e(gap.directDistance) + '에 비해 도로망 경로는 ' + e(gap.distance) + '예요.');
+        if (gap.flatTime) lines.push('평지라면 ' + e(gap.flatTime) + '이라 경사 때문에 15분을 넘어요.');
+        return '<li><b>' + e(gap.label) + '</b><br>' + lines.join('<br>') + '</li>';
+      }).join('') + '</ol>';
+      if (diagnosis.unresolved) gaps += '<p class="note">일부 서비스는 도달 여부를 확인하지 못했어요.</p>';
+    }
+    // 진단은 최대 3개만 고르므로, 15분을 넘는 서비스 전체 수를 함께 밝힌다
+    const overCount = data.axes.reduce((sum, axis) => sum + (axis.known ? axis.total - axis.reached : 0), 0);
+    const gapCount = diagnosis?.gaps?.length ?? 0;
+    const gapTitle = gapCount ? '이 격자 진단 · 가장 시급한 ' + gapCount + '가지' : '이 격자 진단';
+    const gapLead = overCount
+      ? '<p>15분을 넘는 대표 서비스는 모두 <b>' + overCount + '종</b>이에요.'
+        + (gapCount ? ' 그중 공공서비스를 우선하고 초과 시간이 긴 순서로 ' + gapCount + '가지를 골랐어요.' : '') + '</p>'
+      : '';
+    return (index || summary ? pageBreak : '') + '<section class="grid-page">'
+      + '<h2>' + e(heading(item)) + '</h2>'
+      + '<table class="facts"><tr><th>격자 번호</th><td>' + e(item.gridId) + '</td><th>거주 인구</th><td>' + e(people(data.population)) + '</td></tr>'
+      + '<tr><th>위치</th><td colspan="3">' + e(data.location ?? '-') + '</td></tr>'
+      + '<tr><th>접근성 점수</th><td colspan="3"><b>' + (data.score != null ? data.score + '%' : '산정 불가') + '</b> · 5개 분야 대표 서비스 중 15분 안에 닿는 비율의 평균</td></tr></table>'
+      + '<h3>분야별 15분 접근성</h3>'
+      + (word ? '' : '<div class="radar-wrap">' + agentReportRadar(data.axes) + '</div>')
+      + '<table class="grid"><tr><th>분야</th><th>충족</th><th>대표 서비스 (가장 가까운 시설까지)</th></tr>' + axisRows + '</table>'
+      + '<h3>' + gapTitle + '</h3>' + gapLead + gaps + '</section>';
+  }).join('');
+
+  const conditions = [travel, ...target.conditions].map(e).join(' · ');
+  const style = `
+    @page { size: A4; margin: 16mm 15mm; }
+    body { font-family: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif; color: #1d2433; font-size: 10.5pt; line-height: 1.55; margin: 0; }
+    .cover { border-bottom: 3px solid #1f5f4d; padding-bottom: 10px; margin-bottom: 14px; }
+    .cover small { color: #1f5f4d; font-weight: 700; }
+    h1 { font-size: 19pt; margin: 4px 0; }
+    h2 { font-size: 14pt; color: #11306e; margin: 18px 0 8px; }
+    h3 { font-size: 11.5pt; margin: 16px 0 6px; }
+    .meta { color: #5b6478; font-size: 9.5pt; margin: 2px 0; }
+    table { width: 100%; border-collapse: collapse; margin: 6px 0; }
+    th, td { border: 1px solid #d6dde8; padding: 5px 7px; vertical-align: top; text-align: left; font-size: 9.5pt; }
+    th { background: #f1f4f9; white-space: nowrap; }
+    td.c { text-align: center; white-space: nowrap; } td.r { text-align: right; white-space: nowrap; }
+    .facts th { width: 18%; }
+    .ok { color: #1f6b52; font-weight: 700; } .ng { color: #b3261e; font-weight: 700; }
+    .gaps { padding-left: 20px; margin: 4px 0; } .gaps li { margin-bottom: 8px; }
+    .radar-wrap { text-align: center; }
+    .note, .foot { color: #5b6478; font-size: 8.5pt; }
+    .foot { margin-top: 20px; border-top: 1px solid #d6dde8; padding-top: 8px; }
+    .grid-page { break-before: page; } .cover + .grid-page { break-before: auto; }
+    tr { break-inside: avoid; }
+    .foot { break-inside: avoid; margin-bottom: 0; }
+    @media print { html, body { height: auto !important; } section:last-of-type { margin-bottom: 0; } }`;
+  const fileTitle = '관악구_생활권_진단_' + created.toISOString().slice(0, 10).replace(/-/g, '');
+  const body = '<div class="cover"><small>관악구 15분 생활권 시뮬레이터 · AI 진단 보고서</small>'
+    + '<h1>' + e(target.title) + '</h1>'
+    + '<p class="meta">조회 조건 · ' + conditions + '</p>'
+    + '<p class="meta">만든 날짜 · ' + e(stamp) + '</p></div>'
+    + summary + sections
+    + '<p class="foot">점수는 상업, 의료, 교육·보육, 문화·여가, 행정·복지 5개 분야의 대표 서비스 중 현재 이동 조건으로 15분 안에 닿는 종류의 비율을 평균한 값이에요. '
+    + '인구는 SGIS 2024년 100m 격자, 도로망·시설은 OpenStreetMap과 P-실무 시설·출입구 조사, 의료시설은 건강보험심사평가원 자료를 사용했어요. '
+    + '위치는 격자 중심에서 가장 가까운 도로명주소와 300m 안의 대표 장소예요.</p>';
+  const head = word
+    ? '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><meta name="ProgId" content="Word.Document"><title>' + fileTitle + '</title><style>' + style + '</style></head>'
+    : '<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>' + fileTitle + '</title><style>' + style + '</style></head>';
+  return { html: head + '<body>' + body + '</body></html>', fileTitle, count: grids.length };
+}
+
+function agentSaveReportPdf(target) {
+  const { html, fileTitle } = agentBuildReport(target);
+  // Safari는 숨긴 iframe을 인쇄하면 원래 페이지를 인쇄하는 경우가 있어, 새 탭에 보고서를 열고 인쇄 창을 띄운다
+  const win = window.open('', '_blank');
+  if (win) {
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.document.title = fileTitle;
+    setTimeout(() => { win.focus(); win.print(); }, 400);
+    return;
+  }
+  // 팝업이 막힌 경우: 숨긴 iframe으로 인쇄를 시도한다
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(frame);
+  frame.onload = () => {
+    try { frame.contentWindow.focus(); frame.contentWindow.print(); }
+    finally { setTimeout(() => frame.remove(), 1000); }
+  };
+  frame.srcdoc = html;
+}
+
+function agentSaveReportWord(target) {
+  const { html, fileTitle } = agentBuildReport(target, { word: true });
+  const blob = new Blob(['﻿', html], { type: 'application/msword' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileTitle + '.doc';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function agentAttachReportActions(message, target) {
+  if (!message || !target?.grids?.length) return;
+  const bar = document.createElement('div');
+  bar.className = 'agent-report-actions';
+  const make = (label, save) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      try { save(target); } catch (err) {
+        console.warn('[agent] 보고서 저장 실패', err);
+        agentRenderMessage('assistant', '보고서를 만들지 못했어요. 잠시 후 다시 눌러 주세요.');
+      }
+    });
+    return button;
+  };
+  bar.append(make('PDF로 저장', agentSaveReportPdf), make('Word로 저장', agentSaveReportWord));
+  message.append(bar);
+}
+
 function agentRenderMessage(role, text) {
   const log = document.getElementById('agentLog');
   if (!log) return;
@@ -3283,6 +3511,7 @@ function agentRenderMessage(role, text) {
   else item.textContent = text;
   log.append(item);
   log.scrollTop = log.scrollHeight;
+  return item;
 }
 
 function agentShowTyping() {
@@ -3410,10 +3639,11 @@ function agentSetup() {
     setBusy(true);
     agentRenderMessage('user', text);
     agentShowTyping();
+    agentReportTarget = null;
     try {
       const reply = await agentAsk(text, { signal: running.signal, onStatus: agentSetTypingStatus });
       agentHideTyping();
-      agentRenderMessage('assistant', reply);
+      agentAttachReportActions(agentRenderMessage('assistant', reply), agentReportTarget);
     } catch (err) {
       agentHideTyping();
       agentRenderMessage('assistant', agentFriendlyError(err));
